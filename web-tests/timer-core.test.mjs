@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  DEFAULT_SETTINGS,
+  PomodoroTimerCore,
+  clampMinutes,
+  formatTime
+} from '../web/timer-core.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(__dirname, '../web');
+
+function createMemoryStorage() {
+  const data = new Map();
+  return {
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    }
+  };
+}
+
+function createClock(initialMs = new Date(2026, 11, 14, 10, 0, 0).getTime()) {
+  let now = initialMs;
+  return {
+    now: () => now,
+    advance(ms) {
+      now += ms;
+    }
+  };
+}
+
+test('default idle state matches 25:00 pomodoro', () => {
+  const core = new PomodoroTimerCore({
+    storage: createMemoryStorage(),
+    nowProvider: createClock().now
+  });
+  const snap = core.getSnapshot();
+  assert.equal(snap.mode, 'pomodoro');
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '25:00');
+  assert.equal(snap.progress, 1);
+  assert.equal(snap.completedTodayCount, 0);
+  assert.deepEqual(snap.settings, DEFAULT_SETTINGS);
+});
+
+test('mode switching updates duration and resets running timer', () => {
+  const clock = createClock();
+  const core = new PomodoroTimerCore({
+    storage: createMemoryStorage(),
+    nowProvider: clock.now
+  });
+
+  let snap = core.selectMode('shortBreak');
+  assert.equal(snap.mode, 'shortBreak');
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '05:00');
+  assert.equal(snap.progress, 1);
+
+  core.start();
+  clock.advance(60_000);
+  snap = core.sync();
+  assert.equal(snap.state, 'running');
+  assert.equal(snap.formattedTime, '04:00');
+
+  snap = core.selectMode('pomodoro');
+  assert.equal(snap.mode, 'pomodoro');
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '25:00');
+  assert.equal(snap.progress, 1);
+});
+
+test('start, tick, pause, resume, reset, and skip work accurately', () => {
+  const clock = createClock();
+  const core = new PomodoroTimerCore({
+    storage: createMemoryStorage(),
+    nowProvider: clock.now
+  });
+
+  core.start();
+  clock.advance(300_000); // 5 min
+  let snap = core.sync();
+  assert.equal(snap.formattedTime, '20:00');
+  assert.ok(Math.abs(snap.progress - 0.8) < 0.0001);
+
+  snap = core.pause();
+  assert.equal(snap.state, 'paused');
+  assert.equal(snap.formattedTime, '20:00');
+
+  // Advancing clock while paused does not alter remainingMs
+  clock.advance(120_000);
+  snap = core.sync();
+  assert.equal(snap.remainingMs, 1_200_000);
+
+  snap = core.start();
+  assert.equal(snap.state, 'running');
+  clock.advance(60_000);
+  snap = core.sync();
+  assert.equal(snap.formattedTime, '19:00');
+
+  snap = core.reset();
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '25:00');
+  assert.equal(snap.progress, 1);
+
+  core.start();
+  snap = core.skipToNextMode();
+  assert.equal(snap.mode, 'shortBreak');
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '05:00');
+  assert.equal(snap.completedTodayCount, 0);
+});
+
+test('foreground completion increments count, fires callback, and supports autoStartNext', () => {
+  const clock = createClock();
+  const completions = [];
+  const core = new PomodoroTimerCore({
+    storage: createMemoryStorage(),
+    nowProvider: clock.now,
+    onComplete: (info) => completions.push(info)
+  });
+
+  core.start();
+  clock.advance(1_500_000);
+  let snap = core.sync({ fromBackground: false });
+
+  assert.equal(snap.completedTodayCount, 1);
+  assert.equal(snap.mode, 'shortBreak');
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.formattedTime, '05:00');
+  assert.deepEqual(completions, [
+    {
+      finishedMode: 'pomodoro',
+      nextMode: 'shortBreak',
+      fromBackground: false,
+      soundEnabled: true
+    }
+  ]);
+
+  core.updateSettings({ autoStartNext: true });
+  core.selectMode('pomodoro');
+  core.start();
+  clock.advance(1_500_000);
+  snap = core.sync({ fromBackground: false });
+
+  assert.equal(snap.completedTodayCount, 2);
+  assert.equal(snap.mode, 'shortBreak');
+  assert.equal(snap.state, 'running');
+  assert.equal(snap.formattedTime, '05:00');
+});
+
+test('background recovery and session reload restore running or completed state', () => {
+  const storage = createMemoryStorage();
+  const clock = createClock();
+  const firstCompletions = [];
+
+  const first = new PomodoroTimerCore({
+    storage,
+    nowProvider: clock.now,
+    onComplete: (info) => firstCompletions.push(info)
+  });
+  first.start();
+
+  // Simulate Safari/standalone app reload 10 minutes later
+  clock.advance(600_000);
+  const second = new PomodoroTimerCore({
+    storage,
+    nowProvider: clock.now
+  });
+  let snap = second.getSnapshot();
+  assert.equal(snap.state, 'running');
+  assert.equal(snap.formattedTime, '15:00');
+  assert.equal(firstCompletions.length, 0);
+
+  // Simulate app closed/backgrounded past endTimestamp and reopened
+  clock.advance(1_000_000);
+  const thirdCompletions = [];
+  const third = new PomodoroTimerCore({
+    storage,
+    nowProvider: clock.now,
+    onComplete: (info) => thirdCompletions.push(info)
+  });
+  snap = third.getSnapshot();
+  assert.equal(snap.completedTodayCount, 1);
+  assert.equal(snap.mode, 'shortBreak');
+  assert.equal(snap.state, 'idle');
+  assert.deepEqual(thirdCompletions, [
+    {
+      finishedMode: 'pomodoro',
+      nextMode: 'shortBreak',
+      fromBackground: true,
+      soundEnabled: true
+    }
+  ]);
+});
+
+test('duration updates apply immediately when idle and preserve active running or paused time', () => {
+  const clock = createClock();
+  const core = new PomodoroTimerCore({
+    storage: createMemoryStorage(),
+    nowProvider: clock.now
+  });
+
+  let snap = core.updateDuration('pomodoro', 30);
+  assert.equal(snap.formattedTime, '30:00');
+
+  core.start();
+  clock.advance(300_000);
+  core.sync();
+
+  snap = core.updateDuration('pomodoro', 45);
+  assert.equal(snap.settings.pomodoroMinutes, 45);
+  assert.equal(snap.formattedTime, '25:00');
+
+  core.pause();
+  snap = core.updateDuration('pomodoro', 20);
+  assert.equal(snap.formattedTime, '25:00');
+
+  snap = core.reset();
+  assert.equal(snap.formattedTime, '20:00');
+
+  assert.equal(clampMinutes(0, 'pomodoro'), 1);
+  assert.equal(clampMinutes(120, 'pomodoro'), 90);
+  assert.equal(clampMinutes(99, 'shortBreak'), 60);
+});
+
+test('settings persist and daily completion count rolls over on next day and resets cleanly', () => {
+  const storage = createMemoryStorage();
+  const clock = createClock(new Date(2026, 11, 14, 23, 50, 0).getTime());
+
+  const first = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  first.updateSettings({ pomodoroMinutes: 40, breakMinutes: 10, notificationsEnabled: false });
+  first.start();
+  clock.advance(2_400_000); // next day 00:30
+  first.sync();
+  assert.equal(first.getSnapshot().completedTodayCount, 1);
+
+  const second = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  assert.equal(second.getSnapshot().settings.pomodoroMinutes, 40);
+  assert.equal(second.getSnapshot().settings.breakMinutes, 10);
+  assert.equal(second.getSnapshot().settings.notificationsEnabled, false);
+  assert.equal(second.getSnapshot().completedTodayCount, 1);
+
+  second.resetCompletedTodayCount();
+  assert.equal(second.getSnapshot().completedTodayCount, 0);
+
+  // Next day rollover resets count to 0
+  second.selectMode('pomodoro');
+  second.start();
+  clock.advance(2_400_000);
+  second.sync();
+  assert.equal(second.getSnapshot().completedTodayCount, 1);
+
+  clock.advance(24 * 60 * 60 * 1000);
+  assert.equal(second.sync().completedTodayCount, 0);
+});
+
+test('formatTime edge cases', () => {
+  assert.equal(formatTime(0), '00:00');
+  assert.equal(formatTime(100), '00:01');
+  assert.equal(formatTime(59_200), '01:00');
+  assert.equal(formatTime(1_500_000), '25:00');
+  assert.equal(formatTime(5_400_000), '90:00');
+});
+
+test('PWA manifest, HTML meta tags, and Service Worker precache assets are valid and exist', () => {
+  const manifestPath = path.join(webDir, 'manifest.webmanifest');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+  assert.equal(manifest.name, 'ポモドーロ');
+  assert.equal(manifest.short_name, 'ポモドーロ');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+
+  for (const icon of manifest.icons) {
+    assert.ok(icon.src.startsWith('./'), `Expected relative icon src: ${icon.src}`);
+    assert.ok(fs.existsSync(path.join(webDir, icon.src)), `Missing manifest icon: ${icon.src}`);
+  }
+
+  const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes"/);
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="default"/);
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-title"\s+content="ポモドーロ"/);
+  assert.match(html, /<link\s+rel="apple-touch-icon"[^>]*href="\.\/icons\/apple-touch-icon\.png"/);
+  assert.match(html, /<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"/);
+
+  for (const match of html.matchAll(/(?:href|src)="(\.\/[^"]+)"/g)) {
+    const rel = match[1];
+    assert.ok(fs.existsSync(path.join(webDir, rel)), `Missing asset referenced in index.html: ${rel}`);
+  }
+
+  const swSource = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
+  const assetsMatch = swSource.match(/const ASSETS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(assetsMatch, 'ASSETS array not found in sw.js');
+  const entries = [...assetsMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(entries.includes('./') && entries.includes('./index.html'));
+  for (const entry of entries) {
+    assert.ok(entry.startsWith('./'), `SW asset must be relative: ${entry}`);
+    const fileRel = entry === './' ? './index.html' : entry;
+    assert.ok(fs.existsSync(path.join(webDir, fileRel)), `Missing SW precache asset: ${entry}`);
+  }
+});

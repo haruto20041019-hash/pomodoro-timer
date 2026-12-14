@@ -1,0 +1,509 @@
+import { PomodoroTimerCore, TIMER_MODES, clampMinutes } from './timer-core.js';
+
+const RING_RADIUS = 148;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const appShell = document.querySelector('.app-shell');
+const settingsBtn = document.getElementById('settings-btn');
+const bellBtn = document.getElementById('bell-btn');
+const bellIconOn = document.getElementById('bell-icon-on');
+const bellIconOff = document.getElementById('bell-icon-off');
+
+const modePomodoroBtn = document.getElementById('mode-pomodoro-btn');
+const modeBreakBtn = document.getElementById('mode-break-btn');
+
+const ringProgressEl = document.getElementById('ring-progress');
+const timeBoxBtn = document.getElementById('time-box-btn');
+const timeDisplayEl = document.getElementById('time-display');
+
+const resetBtn = document.getElementById('reset-btn');
+const playPauseBtn = document.getElementById('play-pause-btn');
+const playIconEl = document.getElementById('play-icon');
+const pauseIconEl = document.getElementById('pause-icon');
+const skipBtn = document.getElementById('skip-btn');
+
+const toastBannerEl = document.getElementById('toast-banner');
+
+// Settings sheet elements
+const settingsOverlay = document.getElementById('settings-overlay');
+const settingsDoneBtn = document.getElementById('settings-done-btn');
+const pomoMinusBtn = document.getElementById('pomo-minus-btn');
+const pomoPlusBtn = document.getElementById('pomo-plus-btn');
+const pomoMinutesLabel = document.getElementById('pomo-minutes-label');
+const breakMinusBtn = document.getElementById('break-minus-btn');
+const breakPlusBtn = document.getElementById('break-plus-btn');
+const breakMinutesLabel = document.getElementById('break-minutes-label');
+const toggleAutoSwitch = document.getElementById('toggle-auto-switch');
+const toggleAutoStart = document.getElementById('toggle-auto-start');
+const toggleNotifications = document.getElementById('toggle-notifications');
+const toggleWakeLock = document.getElementById('toggle-wake-lock');
+const completedCountLabel = document.getElementById('completed-count-label');
+const resetRecordDivider = document.getElementById('reset-record-divider');
+const resetRecordBtn = document.getElementById('reset-record-btn');
+const installTipSection = document.getElementById('install-tip-section');
+
+// Duration picker sheet elements
+const pickerOverlay = document.getElementById('picker-overlay');
+const pickerPanel = pickerOverlay.querySelector('.sheet-panel');
+const pickerCancelBtn = document.getElementById('picker-cancel-btn');
+const pickerTitleEl = document.getElementById('picker-title');
+const pickerMinusBtn = document.getElementById('picker-minus-btn');
+const pickerPlusBtn = document.getElementById('picker-plus-btn');
+const pickerValueLabel = document.getElementById('picker-value-label');
+const pickerRangeInput = document.getElementById('picker-range');
+const pickerPresetsContainer = document.getElementById('picker-presets');
+const pickerConfirmBtn = document.getElementById('picker-confirm-btn');
+
+let audioContext = null;
+let wakeLockSentinel = null;
+let tickIntervalId = null;
+let toastTimeoutId = null;
+let pickerMode = 'pomodoro';
+let pickerMinutes = 25;
+
+ringProgressEl.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
+ringProgressEl.style.strokeDashoffset = '0';
+
+function isStandaloneMode() {
+  const mq = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(display-mode: standalone)').matches
+    : false;
+  return mq || window.navigator.standalone === true;
+}
+
+function showToast(message) {
+  if (!message) {
+    return;
+  }
+  toastBannerEl.textContent = message;
+  toastBannerEl.classList.remove('hidden');
+  if (toastTimeoutId !== null) {
+    window.clearTimeout(toastTimeoutId);
+  }
+  toastTimeoutId = window.setTimeout(() => {
+    toastBannerEl.classList.add('hidden');
+    toastTimeoutId = null;
+  }, 3000);
+}
+
+function unlockAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    return;
+  }
+  if (!audioContext) {
+    audioContext = new AudioCtx();
+  }
+  if (audioContext.state === 'suspended') {
+    audioContext.resume().catch(() => {});
+  }
+}
+
+function playCompletionChime() {
+  try {
+    unlockAudioContext();
+    if (!audioContext) {
+      return;
+    }
+    const now = audioContext.currentTime;
+    const notes = [1046.5, 1318.51]; // C6 -> E6 gentle chime
+    notes.forEach((freq, idx) => {
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      const start = now + idx * 0.14;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.55);
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+      osc.start(start);
+      osc.stop(start + 0.6);
+    });
+  } catch {
+    // Ignore Web Audio failures
+  }
+}
+
+async function requestBrowserNotificationPermissionIfNeeded() {
+  if (!('Notification' in window) || !window.isSecureContext) {
+    return;
+  }
+  if (Notification.permission === 'default') {
+    try {
+      await Notification.requestPermission();
+    } catch {
+      // Ignore permission prompt errors
+    }
+  }
+}
+
+function sendBrowserNotification(modeId) {
+  if (!('Notification' in window) || !window.isSecureContext) {
+    return;
+  }
+  if (Notification.permission !== 'granted') {
+    return;
+  }
+  const modeDef = TIMER_MODES[modeId] ?? TIMER_MODES.pomodoro;
+  try {
+    new Notification(modeDef.notificationTitle, {
+      body: modeDef.notificationBody,
+      icon: './icons/icon-192.png'
+    });
+  } catch {
+    // Ignore Notification construction errors on unsupported platforms
+  }
+}
+
+async function syncWakeLock(snapshot) {
+  const shouldKeepAwake =
+    snapshot.state === 'running' &&
+    snapshot.settings.keepScreenAwake &&
+    document.visibilityState === 'visible';
+
+  if (shouldKeepAwake) {
+    if (!wakeLockSentinel && 'wakeLock' in navigator && typeof navigator.wakeLock?.request === 'function') {
+      try {
+        wakeLockSentinel = await navigator.wakeLock.request('screen');
+        wakeLockSentinel.addEventListener('release', () => {
+          wakeLockSentinel = null;
+        });
+      } catch {
+        wakeLockSentinel = null;
+      }
+    }
+  } else if (wakeLockSentinel) {
+    try {
+      await wakeLockSentinel.release();
+    } catch {
+      // Ignore release errors
+    } finally {
+      wakeLockSentinel = null;
+    }
+  }
+}
+
+const core = new PomodoroTimerCore({
+  onComplete: ({ finishedMode, fromBackground, soundEnabled }) => {
+    if (!fromBackground && soundEnabled) {
+      playCompletionChime();
+    }
+    if (soundEnabled) {
+      sendBrowserNotification(finishedMode);
+    }
+  }
+});
+
+function ensureTickLoop(state) {
+  if (state === 'running') {
+    if (tickIntervalId === null) {
+      tickIntervalId = window.setInterval(() => {
+        render(core.sync({ fromBackground: false }));
+      }, 200);
+    }
+  } else if (tickIntervalId !== null) {
+    window.clearInterval(tickIntervalId);
+    tickIntervalId = null;
+  }
+}
+
+function render(snapshot) {
+  appShell.dataset.mode = snapshot.mode;
+  appShell.dataset.state = snapshot.state;
+
+  // Bell button
+  const notifOn = snapshot.settings.notificationsEnabled;
+  bellBtn.classList.toggle('is-muted', !notifOn);
+  bellBtn.setAttribute('aria-pressed', String(notifOn));
+  bellIconOn.classList.toggle('hidden', !notifOn);
+  bellIconOff.classList.toggle('hidden', notifOn);
+
+  // Mode pills
+  const isPomodoro = snapshot.mode === 'pomodoro';
+  modePomodoroBtn.classList.toggle('is-active', isPomodoro);
+  modePomodoroBtn.setAttribute('aria-selected', String(isPomodoro));
+  modeBreakBtn.classList.toggle('is-active', !isPomodoro);
+  modeBreakBtn.setAttribute('aria-selected', String(!isPomodoro));
+
+  // Ring progress
+  if (snapshot.progress <= 0) {
+    ringProgressEl.style.opacity = '0';
+    ringProgressEl.style.strokeDashoffset = `${RING_CIRCUMFERENCE}`;
+  } else {
+    ringProgressEl.style.opacity = '1';
+    const offset = (1 - snapshot.progress) * RING_CIRCUMFERENCE;
+    ringProgressEl.style.strokeDashoffset = `${offset}`;
+  }
+
+  // Time box
+  timeDisplayEl.textContent = snapshot.formattedTime;
+  const isIdle = snapshot.state === 'idle';
+  timeBoxBtn.classList.toggle('is-locked', !isIdle);
+  timeBoxBtn.setAttribute('aria-label', `残り時間 ${snapshot.formattedTime}`);
+
+  // Bottom control buttons
+  const isRunning = snapshot.state === 'running';
+  playIconEl.classList.toggle('hidden', isRunning);
+  pauseIconEl.classList.toggle('hidden', !isRunning);
+  playPauseBtn.setAttribute('aria-label', isRunning ? '一時停止' : '開始');
+
+  const showSecondary = !isIdle;
+  resetBtn.classList.toggle('is-hidden', !showSecondary);
+  skipBtn.classList.toggle('is-hidden', !showSecondary);
+  resetBtn.setAttribute('aria-hidden', String(!showSecondary));
+  skipBtn.setAttribute('aria-hidden', String(!showSecondary));
+  resetBtn.tabIndex = showSecondary ? 0 : -1;
+  skipBtn.tabIndex = showSecondary ? 0 : -1;
+
+  // Settings sheet sync
+  pomoMinutesLabel.textContent = `${snapshot.settings.pomodoroMinutes}分`;
+  breakMinutesLabel.textContent = `${snapshot.settings.breakMinutes}分`;
+  toggleAutoSwitch.checked = snapshot.settings.autoSwitchMode;
+  toggleAutoStart.checked = snapshot.settings.autoStartNext;
+  toggleNotifications.checked = snapshot.settings.notificationsEnabled;
+  toggleWakeLock.checked = snapshot.settings.keepScreenAwake;
+
+  document.querySelectorAll('#pomo-presets .preset-chip').forEach((chip) => {
+    chip.classList.toggle('is-selected', Number(chip.dataset.minutes) === snapshot.settings.pomodoroMinutes);
+  });
+  document.querySelectorAll('#break-presets .preset-chip').forEach((chip) => {
+    chip.classList.toggle('is-selected', Number(chip.dataset.minutes) === snapshot.settings.breakMinutes);
+  });
+
+  completedCountLabel.textContent = `${snapshot.completedTodayCount}回`;
+  const hasRecord = snapshot.completedTodayCount > 0;
+  resetRecordDivider.classList.toggle('hidden', !hasRecord);
+  resetRecordBtn.classList.toggle('hidden', !hasRecord);
+
+  installTipSection.classList.toggle('hidden', isStandaloneMode());
+
+  ensureTickLoop(snapshot.state);
+  syncWakeLock(snapshot);
+}
+
+// Sheet helpers
+function openSheet(overlayEl) {
+  overlayEl.classList.add('is-open');
+  overlayEl.setAttribute('aria-hidden', 'false');
+}
+
+function closeSheet(overlayEl) {
+  overlayEl.classList.remove('is-open');
+  overlayEl.setAttribute('aria-hidden', 'true');
+}
+
+function renderPickerState() {
+  const modeDef = TIMER_MODES[pickerMode] ?? TIMER_MODES.pomodoro;
+  const presets = pickerMode === 'shortBreak' ? [5, 10, 15] : [15, 25, 30, 45, 50];
+
+  pickerTitleEl.textContent = `${modeDef.label}の時間`;
+  pickerPanel.classList.toggle('picker-panel-break', pickerMode === 'shortBreak');
+  pickerValueLabel.textContent = String(pickerMinutes);
+  pickerRangeInput.min = String(modeDef.minMinutes);
+  pickerRangeInput.max = String(modeDef.maxMinutes);
+  pickerRangeInput.value = String(pickerMinutes);
+
+  pickerPresetsContainer.innerHTML = '';
+  presets.forEach((minute) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'preset-chip';
+    if (pickerMode === 'shortBreak') {
+      btn.dataset.presetMode = 'shortBreak';
+    }
+    if (minute === pickerMinutes) {
+      btn.classList.add('is-selected');
+    }
+    btn.textContent = `${minute}分`;
+    btn.addEventListener('click', () => {
+      pickerMinutes = minute;
+      renderPickerState();
+    });
+    pickerPresetsContainer.appendChild(btn);
+  });
+}
+
+// Event listeners
+settingsBtn.addEventListener('click', () => {
+  openSheet(settingsOverlay);
+});
+
+settingsDoneBtn.addEventListener('click', () => {
+  closeSheet(settingsOverlay);
+});
+
+bellBtn.addEventListener('click', () => {
+  unlockAudioContext();
+  const nextSnapshot = core.toggleNotifications();
+  if (nextSnapshot.settings.notificationsEnabled) {
+    requestBrowserNotificationPermissionIfNeeded();
+    showToast('通知とサウンドをオンにしました');
+  } else {
+    showToast('通知とサウンドをオフにしました');
+  }
+  render(nextSnapshot);
+});
+
+modePomodoroBtn.addEventListener('click', () => {
+  render(core.selectMode('pomodoro'));
+});
+
+modeBreakBtn.addEventListener('click', () => {
+  render(core.selectMode('shortBreak'));
+});
+
+timeBoxBtn.addEventListener('click', () => {
+  const snapshot = core.getSnapshot();
+  if (snapshot.state !== 'idle') {
+    return;
+  }
+  pickerMode = snapshot.mode;
+  pickerMinutes =
+    pickerMode === 'shortBreak'
+      ? snapshot.settings.breakMinutes
+      : snapshot.settings.pomodoroMinutes;
+  renderPickerState();
+  openSheet(pickerOverlay);
+});
+
+playPauseBtn.addEventListener('click', () => {
+  unlockAudioContext();
+  const current = core.getSnapshot();
+  if (current.state !== 'running' && current.settings.notificationsEnabled) {
+    requestBrowserNotificationPermissionIfNeeded();
+  }
+  render(core.toggleStartPause());
+});
+
+resetBtn.addEventListener('click', () => {
+  render(core.reset());
+});
+
+skipBtn.addEventListener('click', () => {
+  render(core.skipToNextMode());
+});
+
+// Settings controls
+pomoMinusBtn.addEventListener('click', () => {
+  const { settings } = core.getSnapshot();
+  render(core.updateDuration('pomodoro', settings.pomodoroMinutes - 1));
+});
+
+pomoPlusBtn.addEventListener('click', () => {
+  const { settings } = core.getSnapshot();
+  render(core.updateDuration('pomodoro', settings.pomodoroMinutes + 1));
+});
+
+breakMinusBtn.addEventListener('click', () => {
+  const { settings } = core.getSnapshot();
+  render(core.updateDuration('shortBreak', settings.breakMinutes - 1));
+});
+
+breakPlusBtn.addEventListener('click', () => {
+  const { settings } = core.getSnapshot();
+  render(core.updateDuration('shortBreak', settings.breakMinutes + 1));
+});
+
+document.querySelectorAll('#pomo-presets .preset-chip, #break-presets .preset-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const mode = chip.dataset.presetMode;
+    const minutes = Number(chip.dataset.minutes);
+    render(core.updateDuration(mode, minutes));
+  });
+});
+
+toggleAutoSwitch.addEventListener('change', () => {
+  render(core.updateSettings({ autoSwitchMode: toggleAutoSwitch.checked }));
+});
+
+toggleAutoStart.addEventListener('change', () => {
+  render(core.updateSettings({ autoStartNext: toggleAutoStart.checked }));
+});
+
+toggleNotifications.addEventListener('change', () => {
+  unlockAudioContext();
+  const nextSnapshot = core.updateSettings({ notificationsEnabled: toggleNotifications.checked });
+  if (nextSnapshot.settings.notificationsEnabled) {
+    requestBrowserNotificationPermissionIfNeeded();
+  }
+  render(nextSnapshot);
+});
+
+toggleWakeLock.addEventListener('change', () => {
+  render(core.updateSettings({ keepScreenAwake: toggleWakeLock.checked }));
+});
+
+resetRecordBtn.addEventListener('click', () => {
+  render(core.resetCompletedTodayCount());
+});
+
+// Duration picker controls
+pickerCancelBtn.addEventListener('click', () => {
+  closeSheet(pickerOverlay);
+});
+
+pickerMinusBtn.addEventListener('click', () => {
+  pickerMinutes = clampMinutes(pickerMinutes - 1, pickerMode);
+  renderPickerState();
+});
+
+pickerPlusBtn.addEventListener('click', () => {
+  pickerMinutes = clampMinutes(pickerMinutes + 1, pickerMode);
+  renderPickerState();
+});
+
+pickerRangeInput.addEventListener('input', () => {
+  pickerMinutes = clampMinutes(pickerRangeInput.value, pickerMode);
+  renderPickerState();
+});
+
+pickerConfirmBtn.addEventListener('click', () => {
+  render(core.updateDuration(pickerMode, pickerMinutes));
+  closeSheet(pickerOverlay);
+});
+
+document.querySelectorAll('[data-close-sheet]').forEach((backdrop) => {
+  backdrop.addEventListener('click', () => {
+    const target = backdrop.dataset.closeSheet;
+    if (target === 'settings') {
+      closeSheet(settingsOverlay);
+    } else if (target === 'picker') {
+      closeSheet(pickerOverlay);
+    }
+  });
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    closeSheet(settingsOverlay);
+    closeSheet(pickerOverlay);
+  }
+});
+
+// Lifecycle sync (returning from background / lock screen)
+const syncFromBackground = () => {
+  render(core.sync({ fromBackground: true }));
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncFromBackground();
+  } else {
+    syncWakeLock(core.getSnapshot());
+  }
+});
+
+window.addEventListener('pageshow', syncFromBackground);
+window.addEventListener('focus', syncFromBackground);
+
+// Register offline Service Worker in secure contexts
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  });
+}
+
+// Initial render
+render(core.sync({ fromBackground: true }));
