@@ -1,13 +1,23 @@
-import { PomodoroTimerCore, TIMER_MODES, clampMinutes } from './timer-core.js';
+import {
+  BGM_LINK_MODES,
+  PomodoroTimerCore,
+  TIMER_MODES,
+  clampMinutes,
+  shouldPlayBgm
+} from './timer-core.js';
 
 const RING_RADIUS = 148;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 const appShell = document.querySelector('.app-shell');
 const settingsBtn = document.getElementById('settings-btn');
+const bgmBtn = document.getElementById('bgm-btn');
+const bgmIconOn = document.getElementById('bgm-icon-on');
+const bgmIconOff = document.getElementById('bgm-icon-off');
 const bellBtn = document.getElementById('bell-btn');
 const bellIconOn = document.getElementById('bell-icon-on');
 const bellIconOff = document.getElementById('bell-icon-off');
+const bgmAudio = document.getElementById('bgm-audio');
 
 const modePomodoroBtn = document.getElementById('mode-pomodoro-btn');
 const modeBreakBtn = document.getElementById('mode-break-btn');
@@ -37,6 +47,11 @@ const toggleAutoSwitch = document.getElementById('toggle-auto-switch');
 const toggleAutoStart = document.getElementById('toggle-auto-start');
 const toggleNotifications = document.getElementById('toggle-notifications');
 const toggleWakeLock = document.getElementById('toggle-wake-lock');
+const toggleBgm = document.getElementById('toggle-bgm');
+const bgmModePomodoroBtn = document.getElementById('bgm-mode-pomodoro');
+const bgmModeAlwaysBtn = document.getElementById('bgm-mode-always');
+const bgmVolumeLabel = document.getElementById('bgm-volume-label');
+const bgmVolumeRange = document.getElementById('bgm-volume-range');
 const completedCountLabel = document.getElementById('completed-count-label');
 const resetRecordDivider = document.getElementById('reset-record-divider');
 const resetRecordBtn = document.getElementById('reset-record-btn');
@@ -60,6 +75,8 @@ let tickIntervalId = null;
 let toastTimeoutId = null;
 let pickerMode = 'pomodoro';
 let pickerMinutes = 25;
+let bgmPausedFromLockScreen = false;
+let isProgrammaticBgmPause = false;
 
 ringProgressEl.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
 ringProgressEl.style.strokeDashoffset = '0';
@@ -196,6 +213,145 @@ const core = new PomodoroTimerCore({
   }
 });
 
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) {
+    return;
+  }
+  try {
+    const icon192 = new URL('./icons/icon-192.png', window.location.href).href;
+    const icon512 = new URL('./icons/icon-512.png', window.location.href).href;
+    if (typeof window.MediaMetadata === 'function') {
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: '滝のホワイトノイズ',
+        artist: 'ポモドーロ BGM',
+        album: 'ポモドーロ',
+        artwork: [
+          { src: icon192, sizes: '192x192', type: 'image/png' },
+          { src: icon512, sizes: '512x512', type: 'image/png' }
+        ]
+      });
+    }
+  } catch {
+    // Ignore MediaMetadata failures
+  }
+
+  const safeSetHandler = (action, handler) => {
+    try {
+      navigator.mediaSession.setActionHandler(action, handler);
+    } catch {
+      // Ignore unsupported MediaSession actions
+    }
+  };
+
+  safeSetHandler('play', () => {
+    bgmPausedFromLockScreen = false;
+    const snapshot = core.getSnapshot();
+    if (shouldPlayBgm(snapshot)) {
+      syncBgmPlayback(snapshot, { userGesture: true });
+    }
+  });
+
+  safeSetHandler('pause', () => {
+    bgmPausedFromLockScreen = true;
+    pauseBgmProgrammatically();
+    updateBgmUiState(core.getSnapshot());
+  });
+
+  safeSetHandler('stop', () => {
+    bgmPausedFromLockScreen = true;
+    pauseBgmProgrammatically();
+    updateBgmUiState(core.getSnapshot());
+  });
+}
+
+function pauseBgmProgrammatically() {
+  if (!bgmAudio || bgmAudio.paused) {
+    return;
+  }
+  isProgrammaticBgmPause = true;
+  try {
+    bgmAudio.pause();
+  } finally {
+    isProgrammaticBgmPause = false;
+  }
+}
+
+function updateBgmUiState(snapshot) {
+  const bgmOn = snapshot.settings.bgmEnabled;
+  const isPlaying = Boolean(bgmOn && bgmAudio && !bgmAudio.paused);
+
+  bgmBtn.classList.toggle('is-muted', !bgmOn);
+  bgmBtn.classList.toggle('is-playing', isPlaying);
+  bgmBtn.setAttribute('aria-pressed', String(bgmOn));
+  bgmIconOn.classList.toggle('hidden', !bgmOn);
+  bgmIconOff.classList.toggle('hidden', bgmOn);
+
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {
+      // Ignore playbackState errors
+    }
+  }
+}
+
+function syncBgmPlayback(snapshot, { userGesture = false } = {}) {
+  if (!bgmAudio) {
+    return;
+  }
+
+  try {
+    bgmAudio.volume = snapshot.settings.bgmVolume;
+  } catch {
+    // Ignore read-only volume platforms (iOS controls media volume at system level)
+  }
+
+  const wantPlay = shouldPlayBgm(snapshot) && !bgmPausedFromLockScreen;
+
+  if (wantPlay) {
+    if (bgmAudio.paused) {
+      try {
+        const playPromise = bgmAudio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              updateBgmUiState(core.getSnapshot());
+            })
+            .catch(() => {
+              if (userGesture) {
+                showToast('もう一度タップしてBGMを開始してください');
+              }
+              updateBgmUiState(core.getSnapshot());
+            });
+        }
+      } catch {
+        updateBgmUiState(core.getSnapshot());
+      }
+    }
+  } else {
+    pauseBgmProgrammatically();
+  }
+
+  updateBgmUiState(snapshot);
+}
+
+if (bgmAudio) {
+  bgmAudio.addEventListener('play', () => {
+    bgmPausedFromLockScreen = false;
+    setupMediaSession();
+    updateBgmUiState(core.getSnapshot());
+  });
+
+  bgmAudio.addEventListener('pause', () => {
+    if (!isProgrammaticBgmPause && shouldPlayBgm(core.getSnapshot())) {
+      bgmPausedFromLockScreen = true;
+    }
+    updateBgmUiState(core.getSnapshot());
+  });
+}
+
+setupMediaSession();
+
 function ensureTickLoop(state) {
   if (state === 'running') {
     if (tickIntervalId === null) {
@@ -209,7 +365,7 @@ function ensureTickLoop(state) {
   }
 }
 
-function render(snapshot) {
+function render(snapshot, { userGesture = false } = {}) {
   appShell.dataset.mode = snapshot.mode;
   appShell.dataset.state = snapshot.state;
 
@@ -265,6 +421,18 @@ function render(snapshot) {
   toggleNotifications.checked = snapshot.settings.notificationsEnabled;
   toggleWakeLock.checked = snapshot.settings.keepScreenAwake;
 
+  // BGM settings sync
+  toggleBgm.checked = snapshot.settings.bgmEnabled;
+  const isPomodoroOnlyBgm = snapshot.settings.bgmLinkMode === BGM_LINK_MODES.pomodoroOnly;
+  bgmModePomodoroBtn.classList.toggle('is-active', isPomodoroOnlyBgm);
+  bgmModePomodoroBtn.setAttribute('aria-pressed', String(isPomodoroOnlyBgm));
+  bgmModeAlwaysBtn.classList.toggle('is-active', !isPomodoroOnlyBgm);
+  bgmModeAlwaysBtn.setAttribute('aria-pressed', String(!isPomodoroOnlyBgm));
+
+  const volumePercent = Math.round(snapshot.settings.bgmVolume * 100);
+  bgmVolumeLabel.textContent = `${volumePercent}%`;
+  bgmVolumeRange.value = String(volumePercent);
+
   document.querySelectorAll('#pomo-presets .preset-chip').forEach((chip) => {
     chip.classList.toggle('is-selected', Number(chip.dataset.minutes) === snapshot.settings.pomodoroMinutes);
   });
@@ -281,6 +449,7 @@ function render(snapshot) {
 
   ensureTickLoop(snapshot.state);
   syncWakeLock(snapshot);
+  syncBgmPlayback(snapshot, { userGesture });
 }
 
 // Sheet helpers
@@ -334,6 +503,21 @@ settingsDoneBtn.addEventListener('click', () => {
   closeSheet(settingsOverlay);
 });
 
+bgmBtn.addEventListener('click', () => {
+  bgmPausedFromLockScreen = false;
+  const nextSnapshot = core.toggleBgm();
+  if (nextSnapshot.settings.bgmEnabled) {
+    if (shouldPlayBgm(nextSnapshot)) {
+      showToast('BGMオン（滝の音）');
+    } else {
+      showToast('BGMオン（ポモドーロ開始時に再生）');
+    }
+  } else {
+    showToast('BGMオフ');
+  }
+  render(nextSnapshot, { userGesture: true });
+});
+
 bellBtn.addEventListener('click', () => {
   unlockAudioContext();
   const nextSnapshot = core.toggleNotifications();
@@ -370,11 +554,12 @@ timeBoxBtn.addEventListener('click', () => {
 
 playPauseBtn.addEventListener('click', () => {
   unlockAudioContext();
+  bgmPausedFromLockScreen = false;
   const current = core.getSnapshot();
   if (current.state !== 'running' && current.settings.notificationsEnabled) {
     requestBrowserNotificationPermissionIfNeeded();
   }
-  render(core.toggleStartPause());
+  render(core.toggleStartPause(), { userGesture: true });
 });
 
 resetBtn.addEventListener('click', () => {
@@ -433,6 +618,24 @@ toggleNotifications.addEventListener('change', () => {
 
 toggleWakeLock.addEventListener('change', () => {
   render(core.updateSettings({ keepScreenAwake: toggleWakeLock.checked }));
+});
+
+toggleBgm.addEventListener('change', () => {
+  bgmPausedFromLockScreen = false;
+  render(core.updateSettings({ bgmEnabled: toggleBgm.checked }), { userGesture: true });
+});
+
+[bgmModePomodoroBtn, bgmModeAlwaysBtn].forEach((btn) => {
+  btn.addEventListener('click', () => {
+    bgmPausedFromLockScreen = false;
+    const mode = btn.dataset.bgmMode;
+    render(core.updateSettings({ bgmLinkMode: mode }), { userGesture: true });
+  });
+});
+
+bgmVolumeRange.addEventListener('input', () => {
+  const volume = Number(bgmVolumeRange.value) / 100;
+  render(core.updateSettings({ bgmVolume: volume }));
 });
 
 resetRecordBtn.addEventListener('click', () => {

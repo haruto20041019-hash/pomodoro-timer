@@ -32,25 +32,49 @@
         </svg>
       </button>
 
-      <button
-        id="bell-btn"
-        class="icon-btn"
-        type="button"
-        aria-label="通知のオン・オフ"
-        aria-pressed="true"
-      >
-        <svg id="bell-icon-on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-        </svg>
-        <svg id="bell-icon-off" class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-          <path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path>
-          <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>
-          <path d="M18 8a6 6 0 0 0-9.33-5"></path>
-          <line x1="2" y1="2" x2="22" y2="22"></line>
-        </svg>
-      </button>
+      <div class="top-bar-actions">
+        <button
+          id="bgm-btn"
+          class="icon-btn bgm-btn is-muted"
+          type="button"
+          aria-label="BGMのオン・オフ"
+          aria-pressed="false"
+        >
+          <svg id="bgm-icon-on" class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 14v-2a9 9 0 0 1 18 0v2"></path>
+            <path d="M21 15a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v5z"></path>
+            <path d="M3 15a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v5z"></path>
+          </svg>
+          <svg id="bgm-icon-off" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 14v-2a9 9 0 0 1 15.1-6.6"></path>
+            <path d="M21 12v3"></path>
+            <path d="M21 15a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3"></path>
+            <path d="M3 15a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v5z"></path>
+            <line x1="2" y1="2" x2="22" y2="22"></line>
+          </svg>
+          <span class="bgm-active-dot" aria-hidden="true"></span>
+        </button>
+
+        <button
+          id="bell-btn"
+          class="icon-btn"
+          type="button"
+          aria-label="通知のオン・オフ"
+          aria-pressed="true"
+        >
+          <svg id="bell-icon-on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <svg id="bell-icon-off" class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            <path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path>
+            <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>
+            <path d="M18 8a6 6 0 0 0-9.33-5"></path>
+            <line x1="2" y1="2" x2="22" y2="22"></line>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <nav class="mode-switcher" role="tablist" aria-label="タイマーモード">
@@ -242,6 +266,60 @@
         </div>
 
         <div class="sheet-section">
+          <h3 class="sheet-section-title">BGM（滝のホワイトノイズ）</h3>
+          <div class="sheet-card">
+            <label class="toggle-row">
+              <span class="setting-label">滝のホワイトノイズ</span>
+              <input id="toggle-bgm" class="ios-switch" type="checkbox">
+            </label>
+            <div class="sheet-divider"></div>
+            <div class="setting-block">
+              <div class="setting-row">
+                <span class="setting-label">再生モード</span>
+              </div>
+              <div class="segmented-control" role="group" aria-label="BGM再生モード">
+                <button
+                  id="bgm-mode-pomodoro"
+                  class="segmented-btn is-active"
+                  type="button"
+                  data-bgm-mode="pomodoroOnly"
+                  aria-pressed="true"
+                >
+                  ポモドーロ中のみ
+                </button>
+                <button
+                  id="bgm-mode-always"
+                  class="segmented-btn"
+                  type="button"
+                  data-bgm-mode="always"
+                  aria-pressed="false"
+                >
+                  常時再生
+                </button>
+              </div>
+            </div>
+            <div class="sheet-divider"></div>
+            <div class="setting-block">
+              <div class="setting-row">
+                <span class="setting-label">音量</span>
+                <span id="bgm-volume-label" class="stepper-value">70%</span>
+              </div>
+              <input
+                id="bgm-volume-range"
+                class="bgm-volume-range"
+                type="range"
+                min="10"
+                max="100"
+                step="5"
+                value="70"
+                aria-label="BGM音量"
+              >
+              <p class="setting-hint">※iPhoneでは本体の音量ボタンで調整できます</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="sheet-section">
           <h3 class="sheet-section-title">今日の記録</h3>
           <div class="sheet-card">
             <div class="setting-row record-row">
@@ -310,6 +388,7 @@
     </section>
   </div>
 
+  <audio id="bgm-audio" src="./audio/waterfall-bgm.m4a" loop playsinline preload="auto"></audio>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

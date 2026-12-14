@@ -19,13 +19,21 @@ export const TIMER_MODES = Object.freeze({
   })
 });
 
+export const BGM_LINK_MODES = Object.freeze({
+  pomodoroOnly: 'pomodoroOnly',
+  always: 'always'
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
   pomodoroMinutes: 25,
   breakMinutes: 5,
   notificationsEnabled: true,
   autoSwitchMode: true,
   autoStartNext: false,
-  keepScreenAwake: false
+  keepScreenAwake: false,
+  bgmEnabled: false,
+  bgmLinkMode: BGM_LINK_MODES.pomodoroOnly,
+  bgmVolume: 0.7
 });
 
 const SETTINGS_KEY = 'pomodoro.web.settings';
@@ -40,6 +48,25 @@ export function clampMinutes(value, mode = 'pomodoro') {
   }
   const rounded = Math.round(num);
   return Math.min(Math.max(rounded, def.minMinutes), def.maxMinutes);
+}
+
+export function clampVolume(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_SETTINGS.bgmVolume;
+  }
+  const clamped = Math.min(Math.max(num, 0.1), 1.0);
+  return Math.round(clamped * 100) / 100;
+}
+
+export function shouldPlayBgm(snapshot) {
+  if (!snapshot || !snapshot.settings || !snapshot.settings.bgmEnabled) {
+    return false;
+  }
+  if (snapshot.settings.bgmLinkMode === BGM_LINK_MODES.always) {
+    return true;
+  }
+  return snapshot.mode === 'pomodoro' && snapshot.state === 'running';
 }
 
 export function formatTime(ms) {
@@ -89,7 +116,16 @@ function normalizeSettings(raw) {
     keepScreenAwake:
       typeof source.keepScreenAwake === 'boolean'
         ? source.keepScreenAwake
-        : DEFAULT_SETTINGS.keepScreenAwake
+        : DEFAULT_SETTINGS.keepScreenAwake,
+    bgmEnabled:
+      typeof source.bgmEnabled === 'boolean'
+        ? source.bgmEnabled
+        : DEFAULT_SETTINGS.bgmEnabled,
+    bgmLinkMode:
+      source.bgmLinkMode === BGM_LINK_MODES.always
+        ? BGM_LINK_MODES.always
+        : BGM_LINK_MODES.pomodoroOnly,
+    bgmVolume: clampVolume(source.bgmVolume ?? DEFAULT_SETTINGS.bgmVolume)
   };
 }
 
@@ -217,6 +253,10 @@ export class PomodoroTimerCore {
 
   toggleNotifications() {
     return this.updateSettings({ notificationsEnabled: !this.settings.notificationsEnabled });
+  }
+
+  toggleBgm() {
+    return this.updateSettings({ bgmEnabled: !this.settings.bgmEnabled });
   }
 
   updateDuration(mode, minutes) {

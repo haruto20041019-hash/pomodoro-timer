@@ -5,10 +5,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  BGM_LINK_MODES,
   DEFAULT_SETTINGS,
   PomodoroTimerCore,
   clampMinutes,
-  formatTime
+  clampVolume,
+  formatTime,
+  shouldPlayBgm
 } from '../web/timer-core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -316,4 +319,93 @@ test('closed sheet overlay is hidden and backdrop stays transparent to prevent i
   assert.match(css, /\.sheet-overlay\.is-open\s*\{[^}]*visibility:\s*visible;/s);
   assert.match(css, /\.sheet-backdrop\s*\{[^}]*background-color:\s*transparent;/s);
   assert.match(css, /\.sheet-overlay\.is-open\s+\.sheet-backdrop\s*\{[^}]*background-color:\s*rgba\(38,\s*36,\s*59,\s*0\.26\);/s);
+});
+
+test('BGM settings defaults, toggleBgm, clampVolume, and persistence work correctly', () => {
+  const storage = createMemoryStorage();
+  const clock = createClock();
+
+  const first = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  assert.equal(first.getSnapshot().settings.bgmEnabled, false);
+  assert.equal(first.getSnapshot().settings.bgmLinkMode, BGM_LINK_MODES.pomodoroOnly);
+  assert.equal(first.getSnapshot().settings.bgmVolume, 0.7);
+
+  let snap = first.toggleBgm();
+  assert.equal(snap.settings.bgmEnabled, true);
+
+  snap = first.updateSettings({
+    bgmLinkMode: BGM_LINK_MODES.always,
+    bgmVolume: 0.45
+  });
+  assert.equal(snap.settings.bgmLinkMode, BGM_LINK_MODES.always);
+  assert.equal(snap.settings.bgmVolume, 0.45);
+
+  const second = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  assert.equal(second.getSnapshot().settings.bgmEnabled, true);
+  assert.equal(second.getSnapshot().settings.bgmLinkMode, BGM_LINK_MODES.always);
+  assert.equal(second.getSnapshot().settings.bgmVolume, 0.45);
+
+  // Invalid bgmLinkMode normalizes to pomodoroOnly
+  snap = second.updateSettings({ bgmLinkMode: 'invalid' });
+  assert.equal(snap.settings.bgmLinkMode, BGM_LINK_MODES.pomodoroOnly);
+
+  assert.equal(clampVolume(0), 0.1);
+  assert.equal(clampVolume(1.5), 1.0);
+  assert.equal(clampVolume('abc'), 0.7);
+  assert.equal(clampVolume(0.556), 0.56);
+});
+
+test('shouldPlayBgm respects bgmEnabled and pomodoroOnly vs always modes', () => {
+  const clock = createClock();
+  const core = new PomodoroTimerCore({ storage: createMemoryStorage(), nowProvider: clock.now });
+
+  // Disabled -> always false
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+  core.start();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+
+  // pomodoroOnly -> true only while pomodoro is running
+  core.updateSettings({ bgmEnabled: true, bgmLinkMode: BGM_LINK_MODES.pomodoroOnly });
+  assert.equal(shouldPlayBgm(core.getSnapshot()), true);
+
+  core.pause();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+
+  core.reset();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+
+  core.selectMode('shortBreak');
+  core.start();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+
+  // always -> true regardless of mode or state
+  core.updateSettings({ bgmLinkMode: BGM_LINK_MODES.always });
+  assert.equal(shouldPlayBgm(core.getSnapshot()), true);
+
+  core.pause();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), true);
+
+  core.reset();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), true);
+
+  core.selectMode('pomodoro');
+  assert.equal(shouldPlayBgm(core.getSnapshot()), true);
+
+  core.toggleBgm();
+  assert.equal(shouldPlayBgm(core.getSnapshot()), false);
+});
+
+test('BGM audio asset, audio tag, and Service Worker 206 Range handler exist', () => {
+  const audioPath = path.join(webDir, 'audio', 'waterfall-bgm.m4a');
+  assert.ok(fs.existsSync(audioPath), 'Missing waterfall-bgm.m4a');
+  const stat = fs.statSync(audioPath);
+  assert.ok(stat.size > 100 * 1024, `Audio asset unexpectedly small: ${stat.size} bytes`);
+
+  const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+  assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a"[^>]*loop[^>]*playsinline/);
+
+  const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
+  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v3'/);
+  assert.match(sw, /status:\s*206/);
+  assert.match(sw, /Content-Range/);
 });
