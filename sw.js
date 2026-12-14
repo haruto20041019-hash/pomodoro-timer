@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pomodoro-pwa-v6';
+const CACHE_NAME = 'pomodoro-pwa-v7';
 
 const ASSETS = [
   './',
