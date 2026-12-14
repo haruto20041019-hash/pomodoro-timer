@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pomodoro-pwa-v4';
+const CACHE_NAME = 'pomodoro-pwa-v5';
 
 const ASSETS = [
   './',
@@ -6,6 +6,7 @@ const ASSETS = [
   './styles.css',
   './timer-core.js',
   './bgm-storage.js',
+  './youtube-bgm.js',
   './app.js',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',

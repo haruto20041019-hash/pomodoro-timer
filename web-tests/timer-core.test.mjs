@@ -9,11 +9,16 @@ import {
   BGM_SOURCES,
   CUSTOM_BGM_LOOP_LIMIT_SECONDS,
   DEFAULT_SETTINGS,
+  DEFAULT_YOUTUBE_URL,
+  DEFAULT_YOUTUBE_VIDEO_ID,
   PomodoroTimerCore,
+  SETTINGS_SCHEMA_VERSION,
   clampMinutes,
   clampVolume,
+  extractYouTubeVideoId,
   formatTime,
   shouldPlayBgm,
+  shouldWrapBgmLoop,
   shouldWrapCustomBgmLoop
 } from '../web/timer-core.js';
 
@@ -407,14 +412,22 @@ test('BGM audio asset, audio tag, and Service Worker 206 Range handler exist', (
   const storagePath = path.join(webDir, 'bgm-storage.js');
   assert.ok(fs.existsSync(storagePath), 'Missing bgm-storage.js');
 
+  const ytPath = path.join(webDir, 'youtube-bgm.js');
+  assert.ok(fs.existsSync(ytPath), 'Missing youtube-bgm.js');
+
   const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
   assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a"[^>]*loop[^>]*playsinline/);
   assert.match(html, /id="bgm-file-input"/);
   assert.match(html, /id="toggle-bgm-limit-30m"/);
+  assert.match(html, /id="yt-dock"/);
+  assert.match(html, /id="yt-player-mount"/);
+  assert.match(html, /id="bgm-youtube-url-input"/);
+  assert.match(html, /id="toggle-bgm-yt-limit-30m"/);
 
   const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
-  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v4'/);
+  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v5'/);
   assert.match(sw, /'\.\/bgm-storage\.js'/);
+  assert.match(sw, /'\.\/youtube-bgm\.js'/);
   assert.match(sw, /status:\s*206/);
   assert.match(sw, /Content-Range/);
 });
@@ -424,7 +437,7 @@ test('custom BGM settings persist and shouldWrapCustomBgmLoop enforces 30-min ca
   const clock = createClock();
 
   const first = new PomodoroTimerCore({ storage, nowProvider: clock.now });
-  assert.equal(first.getSnapshot().settings.bgmSource, BGM_SOURCES.builtin);
+  assert.equal(first.getSnapshot().settings.bgmSource, BGM_SOURCES.youtube);
   assert.equal(first.getSnapshot().settings.bgmCustomLimit30m, true);
   assert.equal(CUSTOM_BGM_LOOP_LIMIT_SECONDS, 1800);
 
@@ -434,6 +447,9 @@ test('custom BGM settings persist and shouldWrapCustomBgmLoop enforces 30-min ca
   assert.equal(second.getSnapshot().settings.bgmCustomLimit30m, false);
 
   second.updateSettings({ bgmSource: 'unknown' });
+  assert.equal(second.getSnapshot().settings.bgmSource, BGM_SOURCES.youtube);
+
+  second.updateSettings({ bgmSource: BGM_SOURCES.builtin });
   assert.equal(second.getSnapshot().settings.bgmSource, BGM_SOURCES.builtin);
 
   // Builtin source never wraps at 30 minutes
@@ -486,6 +502,76 @@ test('custom BGM settings persist and shouldWrapCustomBgmLoop enforces 30-min ca
       currentTimeSeconds: 1850,
       durationSeconds: 3600
     }),
+    false
+  );
+});
+
+test('extractYouTubeVideoId parses standard, short, embed, shorts, live, and raw IDs', () => {
+  assert.equal(
+    extractYouTubeVideoId('https://www.youtube.com/watch?v=xxKRCooXBtI&t=4835s'),
+    'xxKRCooXBtI'
+  );
+  assert.equal(extractYouTubeVideoId('https://youtu.be/xxKRCooXBtI?t=120'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('https://m.youtube.com/watch?v=xxKRCooXBtI'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/embed/xxKRCooXBtI'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/shorts/xxKRCooXBtI'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/live/xxKRCooXBtI'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('xxKRCooXBtI'), 'xxKRCooXBtI');
+  assert.equal(extractYouTubeVideoId('youtube.com/watch?v=xxKRCooXBtI'), 'xxKRCooXBtI');
+
+  assert.equal(extractYouTubeVideoId(''), null);
+  assert.equal(extractYouTubeVideoId('not a url'), null);
+  assert.equal(extractYouTubeVideoId('https://example.com/watch?v=xxKRCooXBtI'), null);
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=short'), null);
+});
+
+test('YouTube BGM defaults, v1->v2 migration, and 30-minute loop helper work cleanly', () => {
+  assert.equal(DEFAULT_YOUTUBE_VIDEO_ID, 'xxKRCooXBtI');
+  assert.equal(DEFAULT_YOUTUBE_URL, 'https://www.youtube.com/watch?v=xxKRCooXBtI');
+  assert.equal(SETTINGS_SCHEMA_VERSION, 2);
+
+  // v1 stored settings with builtin -> migrates to youtube
+  const v1Storage = createMemoryStorage();
+  v1Storage.setItem(
+    'pomodoro.web.settings',
+    JSON.stringify({ pomodoroMinutes: 25, bgmSource: 'builtin' })
+  );
+  const migrated = new PomodoroTimerCore({ storage: v1Storage, nowProvider: createClock().now });
+  assert.equal(migrated.getSnapshot().settings.bgmSource, BGM_SOURCES.youtube);
+  assert.equal(migrated.getSnapshot().settings.settingsVersion, 2);
+
+  // Explicit switch back to builtin after v2 persists as builtin
+  migrated.updateSettings({ bgmSource: BGM_SOURCES.builtin });
+  const reloaded = new PomodoroTimerCore({ storage: v1Storage, nowProvider: createClock().now });
+  assert.equal(reloaded.getSnapshot().settings.bgmSource, BGM_SOURCES.builtin);
+
+  // v1 stored settings with custom -> preserves custom
+  const v1CustomStorage = createMemoryStorage();
+  v1CustomStorage.setItem(
+    'pomodoro.web.settings',
+    JSON.stringify({ pomodoroMinutes: 25, bgmSource: 'custom' })
+  );
+  const customMigrated = new PomodoroTimerCore({
+    storage: v1CustomStorage,
+    nowProvider: createClock().now
+  });
+  assert.equal(customMigrated.getSnapshot().settings.bgmSource, BGM_SOURCES.custom);
+
+  // shouldWrapBgmLoop for YouTube 30m loop
+  assert.equal(
+    shouldWrapBgmLoop({ limit30m: true, currentTimeSeconds: 1799.5, durationSeconds: 28800 }),
+    false
+  );
+  assert.equal(
+    shouldWrapBgmLoop({ limit30m: true, currentTimeSeconds: 1800.0, durationSeconds: 28800 }),
+    true
+  );
+  assert.equal(
+    shouldWrapBgmLoop({ limit30m: true, currentTimeSeconds: 1805.0, durationSeconds: 0 }),
+    true
+  );
+  assert.equal(
+    shouldWrapBgmLoop({ limit30m: false, currentTimeSeconds: 1850.0, durationSeconds: 28800 }),
     false
   );
 });

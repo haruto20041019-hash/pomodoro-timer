@@ -1,9 +1,11 @@
 import {
   BGM_LINK_MODES,
   BGM_SOURCES,
+  DEFAULT_YOUTUBE_VIDEO_ID,
   PomodoroTimerCore,
   TIMER_MODES,
   clampMinutes,
+  extractYouTubeVideoId,
   shouldPlayBgm,
   shouldWrapCustomBgmLoop
 } from './timer-core.js';
@@ -13,6 +15,7 @@ import {
   loadCustomBgm,
   saveCustomBgmFile
 } from './bgm-storage.js';
+import { YouTubeBgmController } from './youtube-bgm.js';
 
 const BUILTIN_BGM_SRC = './audio/waterfall-bgm.m4a';
 
@@ -42,6 +45,10 @@ const playIconEl = document.getElementById('play-icon');
 const pauseIconEl = document.getElementById('pause-icon');
 const skipBtn = document.getElementById('skip-btn');
 
+const ytDock = document.getElementById('yt-dock');
+const ytDockStatus = document.getElementById('yt-dock-status');
+const ytDockCloseBtn = document.getElementById('yt-dock-close-btn');
+
 const toastBannerEl = document.getElementById('toast-banner');
 
 // Settings sheet elements
@@ -58,8 +65,14 @@ const toggleAutoStart = document.getElementById('toggle-auto-start');
 const toggleNotifications = document.getElementById('toggle-notifications');
 const toggleWakeLock = document.getElementById('toggle-wake-lock');
 const toggleBgm = document.getElementById('toggle-bgm');
+const bgmSourceYoutubeBtn = document.getElementById('bgm-source-youtube');
 const bgmSourceBuiltinBtn = document.getElementById('bgm-source-builtin');
 const bgmSourceCustomBtn = document.getElementById('bgm-source-custom');
+const bgmYoutubePanel = document.getElementById('bgm-youtube-panel');
+const bgmYoutubeUrlInput = document.getElementById('bgm-youtube-url-input');
+const bgmYoutubeApplyBtn = document.getElementById('bgm-youtube-apply-btn');
+const bgmYoutubeStatus = document.getElementById('bgm-youtube-status');
+const toggleBgmYtLimit30m = document.getElementById('toggle-bgm-yt-limit-30m');
 const bgmBuiltinCredit = document.getElementById('bgm-builtin-credit');
 const bgmCustomPanel = document.getElementById('bgm-custom-panel');
 const bgmCustomFileStatus = document.getElementById('bgm-custom-file-status');
@@ -98,6 +111,11 @@ let bgmPausedFromLockScreen = false;
 let isProgrammaticBgmPause = false;
 let customBgmRecord = null;
 let activeBgmSourceKey = 'builtin';
+let ytStatusState = {
+  isPlaying: false,
+  needsManualTap: false,
+  errorMessage: null
+};
 
 ringProgressEl.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
 ringProgressEl.style.strokeDashoffset = '0';
@@ -346,9 +364,43 @@ function pauseBgmProgrammatically() {
   }
 }
 
+function updateYtDockStatus(snapshot) {
+  if (!ytDockStatus) {
+    return;
+  }
+  if (ytStatusState.errorMessage) {
+    ytDockStatus.textContent = ytStatusState.errorMessage;
+    ytDockStatus.classList.add('is-error');
+    return;
+  }
+  ytDockStatus.classList.remove('is-error');
+  if (ytStatusState.needsManualTap) {
+    ytDockStatus.textContent = '▶ 動画内をタップして再生';
+    return;
+  }
+  if (snapshot.settings.bgmLinkMode === BGM_LINK_MODES.pomodoroOnly && snapshot.state !== 'running') {
+    ytDockStatus.textContent = 'ポモドーロ開始で自動再生';
+    return;
+  }
+  ytDockStatus.textContent = snapshot.settings.bgmYoutubeLimit30m ? '冒頭30分ループ' : '全編ループ';
+}
+
+const ytController = new YouTubeBgmController({
+  mountElementId: 'yt-player-mount',
+  onStatusChange: (status) => {
+    ytStatusState = status;
+    const snapshot = core.getSnapshot();
+    updateYtDockStatus(snapshot);
+    updateBgmUiState(snapshot);
+  }
+});
+
 function updateBgmUiState(snapshot) {
   const bgmOn = snapshot.settings.bgmEnabled;
-  const isPlaying = Boolean(bgmOn && bgmAudio && !bgmAudio.paused);
+  const isYoutube = snapshot.settings.bgmSource === BGM_SOURCES.youtube;
+  const isPlaying = isYoutube
+    ? Boolean(bgmOn && ytController.isPlaying())
+    : Boolean(bgmOn && bgmAudio && !bgmAudio.paused);
 
   bgmBtn.classList.toggle('is-muted', !bgmOn);
   bgmBtn.classList.toggle('is-playing', isPlaying);
@@ -358,7 +410,7 @@ function updateBgmUiState(snapshot) {
 
   if ('mediaSession' in navigator) {
     try {
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.playbackState = !isYoutube && isPlaying ? 'playing' : 'paused';
     } catch {
       // Ignore playbackState errors
     }
@@ -366,7 +418,37 @@ function updateBgmUiState(snapshot) {
 }
 
 function syncBgmPlayback(snapshot, { userGesture = false } = {}) {
+  const isYoutube = snapshot.settings.bgmSource === BGM_SOURCES.youtube;
+
+  if (isYoutube) {
+    pauseBgmProgrammatically();
+    const showDock = Boolean(snapshot.settings.bgmEnabled);
+    ytDock.classList.toggle('hidden', !showDock);
+    appShell.classList.toggle('has-yt-dock', showDock);
+
+    if (showDock) {
+      const videoId = extractYouTubeVideoId(snapshot.settings.bgmYoutubeUrl) || DEFAULT_YOUTUBE_VIDEO_ID;
+      ytController.sync({
+        videoId,
+        shouldPlay: shouldPlayBgm(snapshot) && !bgmPausedFromLockScreen,
+        volumePercent: Math.round(snapshot.settings.bgmVolume * 100),
+        limit30m: snapshot.settings.bgmYoutubeLimit30m
+      });
+    } else {
+      ytController.pause();
+    }
+
+    updateYtDockStatus(snapshot);
+    updateBgmUiState(snapshot);
+    return;
+  }
+
+  ytController.pause();
+  ytDock.classList.add('hidden');
+  appShell.classList.remove('has-yt-dock');
+
   if (!bgmAudio) {
+    updateBgmUiState(snapshot);
     return;
   }
 
@@ -500,13 +582,30 @@ function render(snapshot, { userGesture = false } = {}) {
 
   // BGM settings sync
   toggleBgm.checked = snapshot.settings.bgmEnabled;
-  const isBuiltinSource = snapshot.settings.bgmSource !== BGM_SOURCES.custom;
+  const bgmSource = snapshot.settings.bgmSource;
+  const isYoutubeSource = bgmSource === BGM_SOURCES.youtube;
+  const isBuiltinSource = bgmSource === BGM_SOURCES.builtin;
+  const isCustomSource = bgmSource === BGM_SOURCES.custom;
+
+  bgmSourceYoutubeBtn.classList.toggle('is-active', isYoutubeSource);
+  bgmSourceYoutubeBtn.setAttribute('aria-pressed', String(isYoutubeSource));
   bgmSourceBuiltinBtn.classList.toggle('is-active', isBuiltinSource);
   bgmSourceBuiltinBtn.setAttribute('aria-pressed', String(isBuiltinSource));
-  bgmSourceCustomBtn.classList.toggle('is-active', !isBuiltinSource);
-  bgmSourceCustomBtn.setAttribute('aria-pressed', String(!isBuiltinSource));
+  bgmSourceCustomBtn.classList.toggle('is-active', isCustomSource);
+  bgmSourceCustomBtn.setAttribute('aria-pressed', String(isCustomSource));
+
+  bgmYoutubePanel.classList.toggle('hidden', !isYoutubeSource);
   bgmBuiltinCredit.classList.toggle('hidden', !isBuiltinSource);
-  bgmCustomPanel.classList.toggle('hidden', isBuiltinSource);
+  bgmCustomPanel.classList.toggle('hidden', !isCustomSource);
+
+  if (document.activeElement !== bgmYoutubeUrlInput) {
+    bgmYoutubeUrlInput.value = snapshot.settings.bgmYoutubeUrl;
+  }
+  const activeVideoId =
+    extractYouTubeVideoId(snapshot.settings.bgmYoutubeUrl) || DEFAULT_YOUTUBE_VIDEO_ID;
+  const ytLoopLabel = snapshot.settings.bgmYoutubeLimit30m ? '冒頭から30分ループ' : '全編ループ';
+  bgmYoutubeStatus.textContent = `動画ID: ${activeVideoId}（${ytLoopLabel}）`;
+  toggleBgmYtLimit30m.checked = snapshot.settings.bgmYoutubeLimit30m;
 
   if (customBgmRecord) {
     bgmCustomFileStatus.textContent = `${customBgmRecord.name}（${formatFileSize(customBgmRecord.size)}）`;
@@ -602,10 +701,12 @@ bgmBtn.addEventListener('click', () => {
   const nextSnapshot = core.toggleBgm();
   if (nextSnapshot.settings.bgmEnabled) {
     if (shouldPlayBgm(nextSnapshot)) {
-      const label =
-        nextSnapshot.settings.bgmSource === BGM_SOURCES.custom && customBgmRecord
-          ? '手元の音声'
-          : '滝の音';
+      let label = '滝の音';
+      if (nextSnapshot.settings.bgmSource === BGM_SOURCES.youtube) {
+        label = 'YouTube';
+      } else if (nextSnapshot.settings.bgmSource === BGM_SOURCES.custom && customBgmRecord) {
+        label = '手元の音声';
+      }
       showToast(`BGMオン（${label}）`);
     } else {
       showToast('BGMオン（ポモドーロ開始時に再生）');
@@ -614,6 +715,10 @@ bgmBtn.addEventListener('click', () => {
     showToast('BGMオフ');
   }
   render(nextSnapshot, { userGesture: true });
+});
+
+ytDockCloseBtn.addEventListener('click', () => {
+  render(core.updateSettings({ bgmEnabled: false }));
 });
 
 bellBtn.addEventListener('click', () => {
@@ -723,12 +828,42 @@ toggleBgm.addEventListener('change', () => {
   render(core.updateSettings({ bgmEnabled: toggleBgm.checked }), { userGesture: true });
 });
 
-[bgmSourceBuiltinBtn, bgmSourceCustomBtn].forEach((btn) => {
+[bgmSourceYoutubeBtn, bgmSourceBuiltinBtn, bgmSourceCustomBtn].forEach((btn) => {
   btn.addEventListener('click', () => {
     bgmPausedFromLockScreen = false;
     const source = btn.dataset.bgmSource;
     render(core.updateSettings({ bgmSource: source }), { userGesture: true });
   });
+});
+
+function applyYouTubeUrl() {
+  const raw = bgmYoutubeUrlInput.value.trim();
+  const videoId = extractYouTubeVideoId(raw);
+  if (!videoId) {
+    showToast('有効なYouTubeのURLを入力してください');
+    return;
+  }
+  bgmPausedFromLockScreen = false;
+  const nextSnapshot = core.updateSettings({
+    bgmYoutubeUrl: raw,
+    bgmSource: BGM_SOURCES.youtube,
+    bgmEnabled: true
+  });
+  showToast('YouTube BGMを設定しました');
+  render(nextSnapshot, { userGesture: true });
+}
+
+bgmYoutubeApplyBtn.addEventListener('click', applyYouTubeUrl);
+
+bgmYoutubeUrlInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    applyYouTubeUrl();
+  }
+});
+
+toggleBgmYtLimit30m.addEventListener('change', () => {
+  render(core.updateSettings({ bgmYoutubeLimit30m: toggleBgmYtLimit30m.checked }), { userGesture: true });
 });
 
 bgmChooseFileBtn.addEventListener('click', () => {
