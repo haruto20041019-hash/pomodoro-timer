@@ -405,7 +405,7 @@ test('BGM audio asset, audio tag, and Service Worker 206 Range handler exist', (
   assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a"[^>]*loop[^>]*playsinline/);
 
   const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
-  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v6'/);
+  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v7'/);
   assert.match(sw, /status:\s*206/);
   assert.match(sw, /Content-Range/);
 });
