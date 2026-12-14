@@ -77,7 +77,14 @@ input {
   padding: 6px 14px 0;
 }
 
+.top-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -94,6 +101,28 @@ input {
 
 .icon-btn.is-muted {
   color: var(--muted);
+}
+
+.icon-btn.is-playing {
+  color: var(--accent);
+}
+
+.bgm-active-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.22s ease;
+}
+
+.bgm-btn.is-playing .bgm-active-dot {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .icon-btn:active {
@@ -532,6 +561,47 @@ input {
   font-size: 13px;
   line-height: 1.55;
   color: var(--ink);
+}
+
+/* BGM Controls in Settings */
+.segmented-control {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background-color: var(--surface);
+}
+
+.segmented-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.segmented-btn.is-active {
+  background-color: var(--card-bg);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(38, 36, 59, 0.08);
+}
+
+.bgm-volume-range {
+  width: 100%;
+  accent-color: var(--pomodoro);
+}
+
+.setting-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 /* Duration Picker Sheet */
