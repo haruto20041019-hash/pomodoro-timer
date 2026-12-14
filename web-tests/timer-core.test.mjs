@@ -308,3 +308,12 @@ test('PWA manifest, HTML meta tags, and Service Worker precache assets are valid
     assert.ok(fs.existsSync(path.join(webDir, fileRel)), `Missing SW precache asset: ${entry}`);
   }
 });
+
+test('closed sheet overlay is hidden and backdrop stays transparent to prevent iOS status bar tinting', () => {
+  const css = fs.readFileSync(path.join(webDir, 'styles.css'), 'utf8');
+  assert.match(css, /color-scheme:\s*light;/);
+  assert.match(css, /\.sheet-overlay\s*\{[^}]*visibility:\s*hidden;/s);
+  assert.match(css, /\.sheet-overlay\.is-open\s*\{[^}]*visibility:\s*visible;/s);
+  assert.match(css, /\.sheet-backdrop\s*\{[^}]*background-color:\s*transparent;/s);
+  assert.match(css, /\.sheet-overlay\.is-open\s+\.sheet-backdrop\s*\{[^}]*background-color:\s*rgba\(38,\s*36,\s*59,\s*0\.26\);/s);
+});
