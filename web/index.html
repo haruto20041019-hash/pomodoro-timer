@@ -135,24 +135,6 @@
       </div>
     </section>
 
-    <section id="yt-dock" class="yt-dock hidden" aria-label="YouTube BGMプレイヤー">
-      <div class="yt-frame">
-        <div id="yt-player-mount"></div>
-      </div>
-      <div class="yt-dock-info">
-        <div class="yt-dock-text">
-          <div id="yt-dock-label" class="yt-dock-title">YouTube BGM</div>
-          <div id="yt-dock-status" class="yt-dock-status">冒頭30分ループ</div>
-        </div>
-        <button id="yt-dock-close-btn" class="yt-dock-close-btn" type="button" aria-label="YouTube BGMをオフ">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
-      </div>
-    </section>
-
     <footer class="controls-row">
       <button
         id="reset-btn"
@@ -284,98 +266,12 @@
         </div>
 
         <div class="sheet-section">
-          <h3 class="sheet-section-title">BGM</h3>
+          <h3 class="sheet-section-title">BGM（滝のホワイトノイズ）</h3>
           <div class="sheet-card">
             <label class="toggle-row">
-              <span class="setting-label">BGMを再生</span>
+              <span class="setting-label">滝のホワイトノイズ</span>
               <input id="toggle-bgm" class="ios-switch" type="checkbox">
             </label>
-            <div class="sheet-divider"></div>
-            <div class="setting-block">
-              <div class="setting-row">
-                <span class="setting-label">音源</span>
-              </div>
-              <div class="segmented-control segmented-control-3" role="group" aria-label="BGM音源">
-                <button
-                  id="bgm-source-youtube"
-                  class="segmented-btn is-active"
-                  type="button"
-                  data-bgm-source="youtube"
-                  aria-pressed="true"
-                >
-                  YouTube
-                </button>
-                <button
-                  id="bgm-source-builtin"
-                  class="segmented-btn"
-                  type="button"
-                  data-bgm-source="builtin"
-                  aria-pressed="false"
-                >
-                  滝の実録音
-                </button>
-                <button
-                  id="bgm-source-custom"
-                  class="segmented-btn"
-                  type="button"
-                  data-bgm-source="custom"
-                  aria-pressed="false"
-                >
-                  手元のファイル
-                </button>
-              </div>
-              <div id="bgm-youtube-panel" class="bgm-custom-panel">
-                <div class="yt-url-row">
-                  <input
-                    id="bgm-youtube-url-input"
-                    class="yt-url-input"
-                    type="url"
-                    inputmode="url"
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    value="https://www.youtube.com/watch?v=xxKRCooXBtI"
-                    aria-label="YouTube動画のURL"
-                  >
-                  <button id="bgm-youtube-apply-btn" class="secondary-pill-btn yt-apply-btn" type="button">
-                    適用
-                  </button>
-                </div>
-                <p id="bgm-youtube-status" class="setting-hint">動画ID: xxKRCooXBtI（冒頭から30分ループ）</p>
-                <label class="toggle-row bgm-sub-toggle">
-                  <span class="setting-label">動画冒頭から30分をループ</span>
-                  <input id="toggle-bgm-yt-limit-30m" class="ios-switch" type="checkbox" checked>
-                </label>
-                <p class="setting-hint">
-                  ※YouTube公式プレイヤーで再生します。iPhoneの仕様上、画面をロックするとYouTube再生は一時停止するため、画面オンのまま（上の「画面をオンに保つ」ON推奨）でご利用ください。ロック中のバックグラウンド再生には「滝の実録音」または「手元のファイル」をご利用ください。
-                </p>
-              </div>
-              <p id="bgm-builtin-credit" class="setting-hint hidden">
-                実録音源: "Water fall.ogg" by Benzband (Wikimedia Commons, CC BY-SA 3.0 / ループ加工)
-              </p>
-              <div id="bgm-custom-panel" class="bgm-custom-panel hidden">
-                <div class="bgm-custom-status-row">
-                  <span id="bgm-custom-file-status" class="bgm-file-name">ファイル未選択</span>
-                </div>
-                <div class="bgm-custom-actions">
-                  <button id="bgm-choose-file-btn" class="secondary-pill-btn" type="button">
-                    音声ファイルを選択
-                  </button>
-                  <button id="bgm-clear-file-btn" class="danger-inline-btn hidden" type="button">
-                    読み込み済みファイルを削除
-                  </button>
-                </div>
-                <input
-                  id="bgm-file-input"
-                  class="sr-only"
-                  type="file"
-                  accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac"
-                >
-                <label class="toggle-row bgm-sub-toggle">
-                  <span class="setting-label">先頭30分をループ（30分以上の音源時）</span>
-                  <input id="toggle-bgm-limit-30m" class="ios-switch" type="checkbox" checked>
-                </label>
-                <p class="setting-hint">※選んだ音声はこの端末内のみに保存され、外部には送信されません</p>
-              </div>
-            </div>
             <div class="sheet-divider"></div>
             <div class="setting-block">
               <div class="setting-row">

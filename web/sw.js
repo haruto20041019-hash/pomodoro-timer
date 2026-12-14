@@ -1,12 +1,10 @@
-const CACHE_NAME = 'pomodoro-pwa-v5';
+const CACHE_NAME = 'pomodoro-pwa-v6';
 
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './timer-core.js',
-  './bgm-storage.js',
-  './youtube-bgm.js',
   './app.js',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
@@ -114,9 +112,6 @@ self.addEventListener('fetch', (event) => {
   }
 
   const url = new URL(request.url);
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return;
-  }
   if (url.origin !== self.location.origin) {
     return;
   }
