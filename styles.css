@@ -684,3 +684,70 @@ input {
 .picker-confirm-btn:active {
   transform: scale(0.98);
 }
+
+/* Custom BGM File Controls */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.bgm-custom-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.bgm-custom-status-row {
+  display: flex;
+  align-items: center;
+}
+
+.bgm-file-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.bgm-custom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.secondary-pill-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.danger-inline-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 4px;
+  font-size: 13px;
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.bgm-sub-toggle {
+  padding: 4px 0;
+}
