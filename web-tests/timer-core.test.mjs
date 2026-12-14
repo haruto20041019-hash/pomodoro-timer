@@ -296,7 +296,7 @@ test('PWA manifest, HTML meta tags, and Service Worker precache assets are valid
   assert.match(html, /<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"/);
 
   for (const match of html.matchAll(/(?:href|src)="(\.\/[^"]+)"/g)) {
-    const rel = match[1];
+    const rel = match[1].split('?')[0];
     assert.ok(fs.existsSync(path.join(webDir, rel)), `Missing asset referenced in index.html: ${rel}`);
   }
 
@@ -395,17 +395,26 @@ test('shouldPlayBgm respects bgmEnabled and pomodoroOnly vs always modes', () =>
   assert.equal(shouldPlayBgm(core.getSnapshot()), false);
 });
 
-test('BGM audio asset, audio tag, and Service Worker 206 Range handler exist', () => {
+test('BGM audio asset, audio tag, SW Range bypass, and dropout guards exist', () => {
   const audioPath = path.join(webDir, 'audio', 'waterfall-bgm.m4a');
   assert.ok(fs.existsSync(audioPath), 'Missing waterfall-bgm.m4a');
   const stat = fs.statSync(audioPath);
-  assert.ok(stat.size > 100 * 1024, `Audio asset unexpectedly small: ${stat.size} bytes`);
+  assert.ok(stat.size > 10 * 1024 * 1024, `Expected 30-min BGM asset > 10MB, got ${stat.size} bytes`);
 
   const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
-  assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a"[^>]*loop[^>]*playsinline/);
+  assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a\?v=8"[^>]*loop[^>]*playsinline/);
 
   const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
-  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v7'/);
-  assert.match(sw, /status:\s*206/);
-  assert.match(sw, /Content-Range/);
+  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v8'/);
+  assert.doesNotMatch(sw, /waterfall-bgm\.m4a/);
+  assert.doesNotMatch(sw, /handleAudioRequest/);
+  assert.match(sw, /url\.pathname\.includes\('\/audio\/'\)\s*\|\|\s*request\.headers\.has\('range'\)/);
+
+  const app = fs.readFileSync(path.join(webDir, 'app.js'), 'utf8');
+  assert.match(app, /navigator\.audioSession\.type\s*=\s*'playback'/);
+  assert.match(app, /mediaSessionInitialized/);
+  assert.match(app, /lastAppliedBgmVolume/);
+  assert.match(app, /lastMediaPlaybackState/);
+  assert.match(app, /function renderTick\(/);
+  assert.match(app, /!bgmAudio\.ended/);
 });
