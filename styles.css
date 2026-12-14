@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: #FAFAFC;
   --pomodoro: #0689B3;
   --break: #2CC192;
@@ -273,18 +274,26 @@ input {
   flex-direction: column;
   justify-content: flex-end;
   pointer-events: none;
+  visibility: hidden;
   opacity: 0;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.22s ease, visibility 0s linear 0.22s;
 }
 
 .sheet-overlay.is-open {
   pointer-events: auto;
+  visibility: visible;
   opacity: 1;
+  transition: opacity 0.22s ease, visibility 0s;
 }
 
 .sheet-backdrop {
   position: absolute;
   inset: 0;
+  background-color: transparent;
+  transition: background-color 0.22s ease;
+}
+
+.sheet-overlay.is-open .sheet-backdrop {
   background-color: rgba(38, 36, 59, 0.26);
 }
 
