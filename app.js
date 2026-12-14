@@ -70,13 +70,24 @@ const pickerPresetsContainer = document.getElementById('picker-presets');
 const pickerConfirmBtn = document.getElementById('picker-confirm-btn');
 
 let audioContext = null;
+let chimeSuspendTimeoutId = null;
 let wakeLockSentinel = null;
+let wakeLockRequestInFlight = false;
+let wakeLockFailedForSession = false;
 let tickIntervalId = null;
+let tickIntervalMs = 0;
 let toastTimeoutId = null;
 let pickerMode = 'pomodoro';
 let pickerMinutes = 25;
 let bgmPausedFromLockScreen = false;
 let isProgrammaticBgmPause = false;
+let mediaSessionInitialized = false;
+let lastAppliedBgmVolume = null;
+let lastMediaPlaybackState = null;
+let lastRenderedFormattedTime = null;
+let lastRenderedMode = null;
+let lastRenderedState = null;
+let lastRenderedCompletedCount = null;
 
 ringProgressEl.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
 ringProgressEl.style.strokeDashoffset = '0';
@@ -103,41 +114,96 @@ function showToast(message) {
   }, 3000);
 }
 
-function unlockAudioContext() {
+function ensurePlaybackAudioSession() {
+  try {
+    if ('audioSession' in navigator && navigator.audioSession && navigator.audioSession.type !== 'playback') {
+      navigator.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore Audio Session API failures on unsupported browsers
+  }
+}
+
+function getOrCreateAudioContext() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
-    return;
+    return null;
   }
   if (!audioContext) {
-    audioContext = new AudioCtx();
+    try {
+      audioContext = new AudioCtx({ latencyHint: 'playback' });
+    } catch {
+      audioContext = new AudioCtx();
+    }
   }
-  if (audioContext.state === 'suspended') {
-    audioContext.resume().catch(() => {});
+  return audioContext;
+}
+
+function unlockAudioContext() {
+  ensurePlaybackAudioSession();
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) {
+    return;
+  }
+  if (ctx.state !== 'running') {
+    ctx
+      .resume()
+      .then(() => {
+        if (chimeSuspendTimeoutId === null && ctx.state === 'running') {
+          ctx.suspend().catch(() => {});
+        }
+      })
+      .catch(() => {});
   }
 }
 
 function playCompletionChime() {
   try {
-    unlockAudioContext();
-    if (!audioContext) {
+    ensurePlaybackAudioSession();
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) {
       return;
     }
-    const now = audioContext.currentTime;
-    const notes = [1046.5, 1318.51]; // C6 -> E6 gentle chime
-    notes.forEach((freq, idx) => {
-      const osc = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      const start = now + idx * 0.14;
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.55);
-      osc.connect(gain);
-      gain.connect(audioContext.destination);
-      osc.start(start);
-      osc.stop(start + 0.6);
-    });
+    if (chimeSuspendTimeoutId !== null) {
+      window.clearTimeout(chimeSuspendTimeoutId);
+      chimeSuspendTimeoutId = null;
+    }
+
+    const triggerNotes = () => {
+      try {
+        const now = ctx.currentTime;
+        const notes = [1046.5, 1318.51]; // C6 -> E6 gentle chime
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          const start = now + idx * 0.14;
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, start);
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.55);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(start);
+          osc.stop(start + 0.6);
+        });
+
+        chimeSuspendTimeoutId = window.setTimeout(() => {
+          chimeSuspendTimeoutId = null;
+          if (ctx.state === 'running') {
+            ctx.suspend().catch(() => {});
+          }
+        }, 900);
+      } catch {
+        // Ignore Web Audio failures
+      }
+    };
+
+    if (ctx.state !== 'running') {
+      ctx.resume().then(triggerNotes).catch(() => {});
+    } else {
+      triggerNotes();
+    }
   } catch {
     // Ignore Web Audio failures
   }
@@ -181,7 +247,11 @@ async function syncWakeLock(snapshot) {
     document.visibilityState === 'visible';
 
   if (shouldKeepAwake) {
-    if (!wakeLockSentinel && 'wakeLock' in navigator && typeof navigator.wakeLock?.request === 'function') {
+    if (wakeLockSentinel || wakeLockRequestInFlight || wakeLockFailedForSession) {
+      return;
+    }
+    if ('wakeLock' in navigator && typeof navigator.wakeLock?.request === 'function') {
+      wakeLockRequestInFlight = true;
       try {
         wakeLockSentinel = await navigator.wakeLock.request('screen');
         wakeLockSentinel.addEventListener('release', () => {
@@ -189,6 +259,9 @@ async function syncWakeLock(snapshot) {
         });
       } catch {
         wakeLockSentinel = null;
+        wakeLockFailedForSession = true;
+      } finally {
+        wakeLockRequestInFlight = false;
       }
     }
   } else if (wakeLockSentinel) {
@@ -214,9 +287,10 @@ const core = new PomodoroTimerCore({
 });
 
 function setupMediaSession() {
-  if (!('mediaSession' in navigator)) {
+  if (mediaSessionInitialized || !('mediaSession' in navigator)) {
     return;
   }
+  mediaSessionInitialized = true;
   try {
     const icon192 = new URL('./icons/icon-192.png', window.location.href).href;
     const icon512 = new URL('./icons/icon-512.png', window.location.href).href;
@@ -286,9 +360,11 @@ function updateBgmUiState(snapshot) {
   bgmIconOn.classList.toggle('hidden', !bgmOn);
   bgmIconOff.classList.toggle('hidden', bgmOn);
 
-  if ('mediaSession' in navigator) {
+  const nextPlaybackState = isPlaying ? 'playing' : 'paused';
+  if ('mediaSession' in navigator && nextPlaybackState !== lastMediaPlaybackState) {
+    lastMediaPlaybackState = nextPlaybackState;
     try {
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.playbackState = nextPlaybackState;
     } catch {
       // Ignore playbackState errors
     }
@@ -300,16 +376,20 @@ function syncBgmPlayback(snapshot, { userGesture = false } = {}) {
     return;
   }
 
-  try {
-    bgmAudio.volume = snapshot.settings.bgmVolume;
-  } catch {
-    // Ignore read-only volume platforms (iOS controls media volume at system level)
+  if (lastAppliedBgmVolume !== snapshot.settings.bgmVolume) {
+    lastAppliedBgmVolume = snapshot.settings.bgmVolume;
+    try {
+      bgmAudio.volume = snapshot.settings.bgmVolume;
+    } catch {
+      // Ignore read-only volume platforms (iOS controls media volume at system level)
+    }
   }
 
   const wantPlay = shouldPlayBgm(snapshot) && !bgmPausedFromLockScreen;
 
   if (wantPlay) {
     if (bgmAudio.paused) {
+      ensurePlaybackAudioSession();
       try {
         const playPromise = bgmAudio.play();
         if (playPromise && typeof playPromise.then === 'function') {
@@ -343,25 +423,70 @@ if (bgmAudio) {
   });
 
   bgmAudio.addEventListener('pause', () => {
-    if (!isProgrammaticBgmPause && shouldPlayBgm(core.getSnapshot())) {
+    if (!isProgrammaticBgmPause && !bgmAudio.ended && shouldPlayBgm(core.getSnapshot())) {
       bgmPausedFromLockScreen = true;
     }
     updateBgmUiState(core.getSnapshot());
   });
+
+  bgmAudio.addEventListener('ended', () => {
+    const snapshot = core.getSnapshot();
+    if (shouldPlayBgm(snapshot) && !bgmPausedFromLockScreen) {
+      bgmAudio.currentTime = 0;
+      bgmAudio.play().catch(() => {});
+    }
+  });
 }
 
+ensurePlaybackAudioSession();
 setupMediaSession();
+
+function renderTick(snapshot) {
+  if (
+    snapshot.mode !== lastRenderedMode ||
+    snapshot.state !== lastRenderedState ||
+    snapshot.completedTodayCount !== lastRenderedCompletedCount
+  ) {
+    render(snapshot);
+    return;
+  }
+
+  if (document.visibilityState === 'hidden') {
+    return;
+  }
+
+  if (snapshot.progress <= 0) {
+    ringProgressEl.style.opacity = '0';
+    ringProgressEl.style.strokeDashoffset = `${RING_CIRCUMFERENCE}`;
+  } else {
+    ringProgressEl.style.opacity = '1';
+    const offset = (1 - snapshot.progress) * RING_CIRCUMFERENCE;
+    ringProgressEl.style.strokeDashoffset = `${offset}`;
+  }
+
+  if (snapshot.formattedTime !== lastRenderedFormattedTime) {
+    lastRenderedFormattedTime = snapshot.formattedTime;
+    timeDisplayEl.textContent = snapshot.formattedTime;
+    timeBoxBtn.setAttribute('aria-label', `残り時間 ${snapshot.formattedTime}`);
+  }
+}
 
 function ensureTickLoop(state) {
   if (state === 'running') {
-    if (tickIntervalId === null) {
+    const desiredMs = document.visibilityState === 'hidden' ? 1000 : 200;
+    if (tickIntervalId === null || tickIntervalMs !== desiredMs) {
+      if (tickIntervalId !== null) {
+        window.clearInterval(tickIntervalId);
+      }
+      tickIntervalMs = desiredMs;
       tickIntervalId = window.setInterval(() => {
-        render(core.sync({ fromBackground: false }));
-      }, 200);
+        renderTick(core.sync({ fromBackground: false }));
+      }, desiredMs);
     }
   } else if (tickIntervalId !== null) {
     window.clearInterval(tickIntervalId);
     tickIntervalId = null;
+    tickIntervalMs = 0;
   }
 }
 
@@ -447,6 +572,11 @@ function render(snapshot, { userGesture = false } = {}) {
 
   installTipSection.classList.toggle('hidden', isStandaloneMode());
 
+  lastRenderedMode = snapshot.mode;
+  lastRenderedState = snapshot.state;
+  lastRenderedCompletedCount = snapshot.completedTodayCount;
+  lastRenderedFormattedTime = snapshot.formattedTime;
+
   ensureTickLoop(snapshot.state);
   syncWakeLock(snapshot);
   syncBgmPlayback(snapshot, { userGesture });
@@ -504,6 +634,7 @@ settingsDoneBtn.addEventListener('click', () => {
 });
 
 bgmBtn.addEventListener('click', () => {
+  ensurePlaybackAudioSession();
   bgmPausedFromLockScreen = false;
   const nextSnapshot = core.toggleBgm();
   if (nextSnapshot.settings.bgmEnabled) {
@@ -553,9 +684,12 @@ timeBoxBtn.addEventListener('click', () => {
 });
 
 playPauseBtn.addEventListener('click', () => {
-  unlockAudioContext();
+  ensurePlaybackAudioSession();
   bgmPausedFromLockScreen = false;
   const current = core.getSnapshot();
+  if (current.settings.notificationsEnabled) {
+    unlockAudioContext();
+  }
   if (current.state !== 'running' && current.settings.notificationsEnabled) {
     requestBrowserNotificationPermissionIfNeeded();
   }
@@ -617,16 +751,19 @@ toggleNotifications.addEventListener('change', () => {
 });
 
 toggleWakeLock.addEventListener('change', () => {
+  wakeLockFailedForSession = false;
   render(core.updateSettings({ keepScreenAwake: toggleWakeLock.checked }));
 });
 
 toggleBgm.addEventListener('change', () => {
+  ensurePlaybackAudioSession();
   bgmPausedFromLockScreen = false;
   render(core.updateSettings({ bgmEnabled: toggleBgm.checked }), { userGesture: true });
 });
 
 [bgmModePomodoroBtn, bgmModeAlwaysBtn].forEach((btn) => {
   btn.addEventListener('click', () => {
+    ensurePlaybackAudioSession();
     bgmPausedFromLockScreen = false;
     const mode = btn.dataset.bgmMode;
     render(core.updateSettings({ bgmLinkMode: mode }), { userGesture: true });
@@ -692,9 +829,12 @@ const syncFromBackground = () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    wakeLockFailedForSession = false;
     syncFromBackground();
   } else {
-    syncWakeLock(core.getSnapshot());
+    const snapshot = core.getSnapshot();
+    syncWakeLock(snapshot);
+    ensureTickLoop(snapshot.state);
   }
 });
 
@@ -703,6 +843,13 @@ window.addEventListener('focus', syncFromBackground);
 
 // Register offline Service Worker in secure contexts
 if ('serviceWorker' in navigator && window.isSecureContext) {
+  let hadSwController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadSwController && bgmAudio && bgmAudio.paused) {
+      bgmAudio.load();
+    }
+    hadSwController = true;
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   });
