@@ -25,13 +25,18 @@ export const BGM_LINK_MODES = Object.freeze({
 });
 
 export const BGM_SOURCES = Object.freeze({
+  youtube: 'youtube',
   builtin: 'builtin',
   custom: 'custom'
 });
 
+export const DEFAULT_YOUTUBE_VIDEO_ID = 'xxKRCooXBtI';
+export const DEFAULT_YOUTUBE_URL = 'https://www.youtube.com/watch?v=xxKRCooXBtI';
+export const SETTINGS_SCHEMA_VERSION = 2;
 export const CUSTOM_BGM_LOOP_LIMIT_SECONDS = 1800;
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  settingsVersion: SETTINGS_SCHEMA_VERSION,
   pomodoroMinutes: 25,
   breakMinutes: 5,
   notificationsEnabled: true,
@@ -41,8 +46,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   bgmEnabled: false,
   bgmLinkMode: BGM_LINK_MODES.pomodoroOnly,
   bgmVolume: 0.7,
-  bgmSource: BGM_SOURCES.builtin,
-  bgmCustomLimit30m: true
+  bgmSource: BGM_SOURCES.youtube,
+  bgmCustomLimit30m: true,
+  bgmYoutubeUrl: DEFAULT_YOUTUBE_URL,
+  bgmYoutubeLimit30m: true
 });
 
 const SETTINGS_KEY = 'pomodoro.web.settings';
@@ -78,19 +85,83 @@ export function shouldPlayBgm(snapshot) {
   return snapshot.mode === 'pomodoro' && snapshot.state === 'running';
 }
 
+export function extractYouTubeVideoId(input) {
+  if (typeof input !== 'string') {
+    return null;
+  }
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const idPattern = /^[A-Za-z0-9_-]{11}$/;
+  if (idPattern.test(trimmed)) {
+    return trimmed;
+  }
+
+  let url;
+  try {
+    url = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+
+  const host = url.hostname.toLowerCase();
+  if (host === 'youtu.be' || host === 'www.youtu.be') {
+    const firstSegment = url.pathname.split('/').filter(Boolean)[0] ?? '';
+    return idPattern.test(firstSegment) ? firstSegment : null;
+  }
+
+  const isYouTubeHost =
+    host === 'youtube.com' ||
+    host === 'www.youtube.com' ||
+    host === 'm.youtube.com' ||
+    host === 'music.youtube.com' ||
+    host === 'youtube-nocookie.com' ||
+    host === 'www.youtube-nocookie.com';
+
+  if (!isYouTubeHost) {
+    return null;
+  }
+
+  const vParam = url.searchParams.get('v') ?? '';
+  if (idPattern.test(vParam)) {
+    return vParam;
+  }
+
+  const pathMatch = /^\/(?:embed|shorts|live|v)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/.exec(url.pathname);
+  return pathMatch ? pathMatch[1] : null;
+}
+
+export function shouldWrapBgmLoop({ limit30m, currentTimeSeconds, durationSeconds }) {
+  if (limit30m !== true) {
+    return false;
+  }
+  if (!Number.isFinite(currentTimeSeconds) || currentTimeSeconds < CUSTOM_BGM_LOOP_LIMIT_SECONDS) {
+    return false;
+  }
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return true;
+  }
+  return durationSeconds > CUSTOM_BGM_LOOP_LIMIT_SECONDS;
+}
+
 export function shouldWrapCustomBgmLoop({
   bgmSource,
   bgmCustomLimit30m,
   currentTimeSeconds,
   durationSeconds
 }) {
-  if (bgmSource !== BGM_SOURCES.custom || bgmCustomLimit30m !== true) {
+  if (bgmSource !== BGM_SOURCES.custom) {
     return false;
   }
-  if (!Number.isFinite(durationSeconds) || durationSeconds <= CUSTOM_BGM_LOOP_LIMIT_SECONDS) {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     return false;
   }
-  return Number.isFinite(currentTimeSeconds) && currentTimeSeconds >= CUSTOM_BGM_LOOP_LIMIT_SECONDS;
+  return shouldWrapBgmLoop({
+    limit30m: bgmCustomLimit30m,
+    currentTimeSeconds,
+    durationSeconds
+  });
 }
 
 export function formatTime(ms) {
@@ -121,8 +192,31 @@ function getDefaultStorage() {
 }
 
 function normalizeSettings(raw) {
-  const source = raw && typeof raw === 'object' ? raw : {};
+  const hasStoredObject = Boolean(raw && typeof raw === 'object');
+  const source = hasStoredObject ? raw : {};
+  const rawVersion = typeof source.settingsVersion === 'number' ? source.settingsVersion : 1;
+
+  let normalizedBgmSource = DEFAULT_SETTINGS.bgmSource;
+  if (
+    source.bgmSource === BGM_SOURCES.youtube ||
+    source.bgmSource === BGM_SOURCES.builtin ||
+    source.bgmSource === BGM_SOURCES.custom
+  ) {
+    normalizedBgmSource = source.bgmSource;
+  }
+
+  // One-time v1 -> v2 migration: default existing 'builtin' users to YouTube mode while preserving 'custom'
+  if (hasStoredObject && rawVersion < SETTINGS_SCHEMA_VERSION && normalizedBgmSource === BGM_SOURCES.builtin) {
+    normalizedBgmSource = BGM_SOURCES.youtube;
+  }
+
+  const rawYoutubeUrl =
+    typeof source.bgmYoutubeUrl === 'string' && source.bgmYoutubeUrl.trim().length > 0
+      ? source.bgmYoutubeUrl.trim()
+      : DEFAULT_YOUTUBE_URL;
+
   return {
+    settingsVersion: SETTINGS_SCHEMA_VERSION,
     pomodoroMinutes: clampMinutes(source.pomodoroMinutes ?? DEFAULT_SETTINGS.pomodoroMinutes, 'pomodoro'),
     breakMinutes: clampMinutes(source.breakMinutes ?? DEFAULT_SETTINGS.breakMinutes, 'shortBreak'),
     notificationsEnabled:
@@ -150,14 +244,16 @@ function normalizeSettings(raw) {
         ? BGM_LINK_MODES.always
         : BGM_LINK_MODES.pomodoroOnly,
     bgmVolume: clampVolume(source.bgmVolume ?? DEFAULT_SETTINGS.bgmVolume),
-    bgmSource:
-      source.bgmSource === BGM_SOURCES.custom
-        ? BGM_SOURCES.custom
-        : BGM_SOURCES.builtin,
+    bgmSource: normalizedBgmSource,
     bgmCustomLimit30m:
       typeof source.bgmCustomLimit30m === 'boolean'
         ? source.bgmCustomLimit30m
-        : DEFAULT_SETTINGS.bgmCustomLimit30m
+        : DEFAULT_SETTINGS.bgmCustomLimit30m,
+    bgmYoutubeUrl: rawYoutubeUrl,
+    bgmYoutubeLimit30m:
+      typeof source.bgmYoutubeLimit30m === 'boolean'
+        ? source.bgmYoutubeLimit30m
+        : DEFAULT_SETTINGS.bgmYoutubeLimit30m
   };
 }
 
