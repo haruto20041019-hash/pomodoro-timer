@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BGM_LINK_MODES,
+  BGM_SOURCES,
+  CUSTOM_BGM_LOOP_LIMIT_SECONDS,
   DEFAULT_SETTINGS,
   PomodoroTimerCore,
   clampMinutes,
   clampVolume,
   formatTime,
-  shouldPlayBgm
+  shouldPlayBgm,
+  shouldWrapCustomBgmLoop
 } from '../web/timer-core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -401,11 +404,88 @@ test('BGM audio asset, audio tag, and Service Worker 206 Range handler exist', (
   const stat = fs.statSync(audioPath);
   assert.ok(stat.size > 100 * 1024, `Audio asset unexpectedly small: ${stat.size} bytes`);
 
+  const storagePath = path.join(webDir, 'bgm-storage.js');
+  assert.ok(fs.existsSync(storagePath), 'Missing bgm-storage.js');
+
   const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
   assert.match(html, /<audio[^>]*id="bgm-audio"[^>]*src="\.\/audio\/waterfall-bgm\.m4a"[^>]*loop[^>]*playsinline/);
+  assert.match(html, /id="bgm-file-input"/);
+  assert.match(html, /id="toggle-bgm-limit-30m"/);
 
   const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
-  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v3'/);
+  assert.match(sw, /const CACHE_NAME\s*=\s*'pomodoro-pwa-v4'/);
+  assert.match(sw, /'\.\/bgm-storage\.js'/);
   assert.match(sw, /status:\s*206/);
   assert.match(sw, /Content-Range/);
+});
+
+test('custom BGM settings persist and shouldWrapCustomBgmLoop enforces 30-min cap accurately', () => {
+  const storage = createMemoryStorage();
+  const clock = createClock();
+
+  const first = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  assert.equal(first.getSnapshot().settings.bgmSource, BGM_SOURCES.builtin);
+  assert.equal(first.getSnapshot().settings.bgmCustomLimit30m, true);
+  assert.equal(CUSTOM_BGM_LOOP_LIMIT_SECONDS, 1800);
+
+  first.updateSettings({ bgmSource: BGM_SOURCES.custom, bgmCustomLimit30m: false });
+  const second = new PomodoroTimerCore({ storage, nowProvider: clock.now });
+  assert.equal(second.getSnapshot().settings.bgmSource, BGM_SOURCES.custom);
+  assert.equal(second.getSnapshot().settings.bgmCustomLimit30m, false);
+
+  second.updateSettings({ bgmSource: 'unknown' });
+  assert.equal(second.getSnapshot().settings.bgmSource, BGM_SOURCES.builtin);
+
+  // Builtin source never wraps at 30 minutes
+  assert.equal(
+    shouldWrapCustomBgmLoop({
+      bgmSource: BGM_SOURCES.builtin,
+      bgmCustomLimit30m: true,
+      currentTimeSeconds: 1850,
+      durationSeconds: 3600
+    }),
+    false
+  );
+
+  // Short (<30m) custom audio uses native loop instead of wrapping early
+  assert.equal(
+    shouldWrapCustomBgmLoop({
+      bgmSource: BGM_SOURCES.custom,
+      bgmCustomLimit30m: true,
+      currentTimeSeconds: 1799.9,
+      durationSeconds: 1500
+    }),
+    false
+  );
+
+  // Long (>30m) custom audio with limit ON wraps at >= 1800.0s, not 1799.9s
+  assert.equal(
+    shouldWrapCustomBgmLoop({
+      bgmSource: BGM_SOURCES.custom,
+      bgmCustomLimit30m: true,
+      currentTimeSeconds: 1799.9,
+      durationSeconds: 3600
+    }),
+    false
+  );
+  assert.equal(
+    shouldWrapCustomBgmLoop({
+      bgmSource: BGM_SOURCES.custom,
+      bgmCustomLimit30m: true,
+      currentTimeSeconds: 1800.0,
+      durationSeconds: 3600
+    }),
+    true
+  );
+
+  // Long custom audio with limit OFF does not wrap early
+  assert.equal(
+    shouldWrapCustomBgmLoop({
+      bgmSource: BGM_SOURCES.custom,
+      bgmCustomLimit30m: false,
+      currentTimeSeconds: 1850,
+      durationSeconds: 3600
+    }),
+    false
+  );
 });

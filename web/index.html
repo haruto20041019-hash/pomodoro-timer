@@ -266,12 +266,65 @@
         </div>
 
         <div class="sheet-section">
-          <h3 class="sheet-section-title">BGM（滝のホワイトノイズ）</h3>
+          <h3 class="sheet-section-title">BGM</h3>
           <div class="sheet-card">
             <label class="toggle-row">
-              <span class="setting-label">滝のホワイトノイズ</span>
+              <span class="setting-label">BGMを再生</span>
               <input id="toggle-bgm" class="ios-switch" type="checkbox">
             </label>
+            <div class="sheet-divider"></div>
+            <div class="setting-block">
+              <div class="setting-row">
+                <span class="setting-label">音源</span>
+              </div>
+              <div class="segmented-control" role="group" aria-label="BGM音源">
+                <button
+                  id="bgm-source-builtin"
+                  class="segmented-btn is-active"
+                  type="button"
+                  data-bgm-source="builtin"
+                  aria-pressed="true"
+                >
+                  滝の実録音
+                </button>
+                <button
+                  id="bgm-source-custom"
+                  class="segmented-btn"
+                  type="button"
+                  data-bgm-source="custom"
+                  aria-pressed="false"
+                >
+                  手元の音声ファイル
+                </button>
+              </div>
+              <p id="bgm-builtin-credit" class="setting-hint">
+                実録音源: "Water fall.ogg" by Benzband (Wikimedia Commons, CC BY-SA 3.0 / ループ加工)
+              </p>
+              <div id="bgm-custom-panel" class="bgm-custom-panel hidden">
+                <div class="bgm-custom-status-row">
+                  <span id="bgm-custom-file-status" class="bgm-file-name">ファイル未選択</span>
+                </div>
+                <div class="bgm-custom-actions">
+                  <button id="bgm-choose-file-btn" class="secondary-pill-btn" type="button">
+                    音声ファイルを選択
+                  </button>
+                  <button id="bgm-clear-file-btn" class="danger-inline-btn hidden" type="button">
+                    読み込み済みファイルを削除
+                  </button>
+                </div>
+                <input
+                  id="bgm-file-input"
+                  class="sr-only"
+                  type="file"
+                  accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac"
+                >
+                <label class="toggle-row bgm-sub-toggle">
+                  <span class="setting-label">先頭30分をループ（30分以上の音源時）</span>
+                  <input id="toggle-bgm-limit-30m" class="ios-switch" type="checkbox" checked>
+                </label>
+                <p class="setting-hint">※選んだ音声はこの端末内のみに保存され、外部には送信されません</p>
+              </div>
+            </div>
             <div class="sheet-divider"></div>
             <div class="setting-block">
               <div class="setting-row">

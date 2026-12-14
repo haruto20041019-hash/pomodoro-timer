@@ -1,10 +1,20 @@
 import {
   BGM_LINK_MODES,
+  BGM_SOURCES,
   PomodoroTimerCore,
   TIMER_MODES,
   clampMinutes,
-  shouldPlayBgm
+  shouldPlayBgm,
+  shouldWrapCustomBgmLoop
 } from './timer-core.js';
+import {
+  deleteCustomBgm,
+  formatFileSize,
+  loadCustomBgm,
+  saveCustomBgmFile
+} from './bgm-storage.js';
+
+const BUILTIN_BGM_SRC = './audio/waterfall-bgm.m4a';
 
 const RING_RADIUS = 148;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -48,6 +58,15 @@ const toggleAutoStart = document.getElementById('toggle-auto-start');
 const toggleNotifications = document.getElementById('toggle-notifications');
 const toggleWakeLock = document.getElementById('toggle-wake-lock');
 const toggleBgm = document.getElementById('toggle-bgm');
+const bgmSourceBuiltinBtn = document.getElementById('bgm-source-builtin');
+const bgmSourceCustomBtn = document.getElementById('bgm-source-custom');
+const bgmBuiltinCredit = document.getElementById('bgm-builtin-credit');
+const bgmCustomPanel = document.getElementById('bgm-custom-panel');
+const bgmCustomFileStatus = document.getElementById('bgm-custom-file-status');
+const bgmChooseFileBtn = document.getElementById('bgm-choose-file-btn');
+const bgmClearFileBtn = document.getElementById('bgm-clear-file-btn');
+const bgmFileInput = document.getElementById('bgm-file-input');
+const toggleBgmLimit30m = document.getElementById('toggle-bgm-limit-30m');
 const bgmModePomodoroBtn = document.getElementById('bgm-mode-pomodoro');
 const bgmModeAlwaysBtn = document.getElementById('bgm-mode-always');
 const bgmVolumeLabel = document.getElementById('bgm-volume-label');
@@ -77,6 +96,8 @@ let pickerMode = 'pomodoro';
 let pickerMinutes = 25;
 let bgmPausedFromLockScreen = false;
 let isProgrammaticBgmPause = false;
+let customBgmRecord = null;
+let activeBgmSourceKey = 'builtin';
 
 ringProgressEl.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
 ringProgressEl.style.strokeDashoffset = '0';
@@ -213,16 +234,20 @@ const core = new PomodoroTimerCore({
   }
 });
 
-function setupMediaSession() {
+function updateMediaSessionMetadata(snapshot = core.getSnapshot()) {
   if (!('mediaSession' in navigator)) {
     return;
   }
+  const useCustom =
+    snapshot.settings.bgmSource === BGM_SOURCES.custom && Boolean(customBgmRecord?.objectUrl);
+  const title = useCustom ? customBgmRecord.name : '滝のホワイトノイズ（実録）';
+
   try {
     const icon192 = new URL('./icons/icon-192.png', window.location.href).href;
     const icon512 = new URL('./icons/icon-512.png', window.location.href).href;
     if (typeof window.MediaMetadata === 'function') {
       navigator.mediaSession.metadata = new window.MediaMetadata({
-        title: '滝のホワイトノイズ',
+        title,
         artist: 'ポモドーロ BGM',
         album: 'ポモドーロ',
         artwork: [
@@ -234,6 +259,13 @@ function setupMediaSession() {
   } catch {
     // Ignore MediaMetadata failures
   }
+}
+
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) {
+    return;
+  }
+  updateMediaSessionMetadata(core.getSnapshot());
 
   const safeSetHandler = (action, handler) => {
     try {
@@ -262,6 +294,44 @@ function setupMediaSession() {
     pauseBgmProgrammatically();
     updateBgmUiState(core.getSnapshot());
   });
+}
+
+function applyActiveAudioSource(snapshot) {
+  if (!bgmAudio) {
+    return;
+  }
+  const useCustom =
+    snapshot.settings.bgmSource === BGM_SOURCES.custom && Boolean(customBgmRecord?.objectUrl);
+  const nextSrc = useCustom ? customBgmRecord.objectUrl : BUILTIN_BGM_SRC;
+  const nextKey = useCustom ? customBgmRecord.objectUrl : 'builtin';
+
+  if (activeBgmSourceKey !== nextKey) {
+    activeBgmSourceKey = nextKey;
+    pauseBgmProgrammatically();
+    bgmAudio.src = nextSrc;
+    bgmAudio.load();
+    updateMediaSessionMetadata(snapshot);
+  }
+}
+
+function enforceCustomBgmLoopLimit(snapshot) {
+  if (!bgmAudio || !customBgmRecord?.objectUrl) {
+    return;
+  }
+  if (
+    shouldWrapCustomBgmLoop({
+      bgmSource: snapshot.settings.bgmSource,
+      bgmCustomLimit30m: snapshot.settings.bgmCustomLimit30m,
+      currentTimeSeconds: bgmAudio.currentTime,
+      durationSeconds: bgmAudio.duration
+    })
+  ) {
+    try {
+      bgmAudio.currentTime = 0;
+    } catch {
+      // Ignore seek errors before metadata loads
+    }
+  }
 }
 
 function pauseBgmProgrammatically() {
@@ -299,6 +369,9 @@ function syncBgmPlayback(snapshot, { userGesture = false } = {}) {
   if (!bgmAudio) {
     return;
   }
+
+  applyActiveAudioSource(snapshot);
+  enforceCustomBgmLoopLimit(snapshot);
 
   try {
     bgmAudio.volume = snapshot.settings.bgmVolume;
@@ -347,6 +420,10 @@ if (bgmAudio) {
       bgmPausedFromLockScreen = true;
     }
     updateBgmUiState(core.getSnapshot());
+  });
+
+  bgmAudio.addEventListener('timeupdate', () => {
+    enforceCustomBgmLoopLimit(core.getSnapshot());
   });
 }
 
@@ -423,6 +500,23 @@ function render(snapshot, { userGesture = false } = {}) {
 
   // BGM settings sync
   toggleBgm.checked = snapshot.settings.bgmEnabled;
+  const isBuiltinSource = snapshot.settings.bgmSource !== BGM_SOURCES.custom;
+  bgmSourceBuiltinBtn.classList.toggle('is-active', isBuiltinSource);
+  bgmSourceBuiltinBtn.setAttribute('aria-pressed', String(isBuiltinSource));
+  bgmSourceCustomBtn.classList.toggle('is-active', !isBuiltinSource);
+  bgmSourceCustomBtn.setAttribute('aria-pressed', String(!isBuiltinSource));
+  bgmBuiltinCredit.classList.toggle('hidden', !isBuiltinSource);
+  bgmCustomPanel.classList.toggle('hidden', isBuiltinSource);
+
+  if (customBgmRecord) {
+    bgmCustomFileStatus.textContent = `${customBgmRecord.name}（${formatFileSize(customBgmRecord.size)}）`;
+    bgmClearFileBtn.classList.remove('hidden');
+  } else {
+    bgmCustomFileStatus.textContent = 'ファイル未選択';
+    bgmClearFileBtn.classList.add('hidden');
+  }
+  toggleBgmLimit30m.checked = snapshot.settings.bgmCustomLimit30m;
+
   const isPomodoroOnlyBgm = snapshot.settings.bgmLinkMode === BGM_LINK_MODES.pomodoroOnly;
   bgmModePomodoroBtn.classList.toggle('is-active', isPomodoroOnlyBgm);
   bgmModePomodoroBtn.setAttribute('aria-pressed', String(isPomodoroOnlyBgm));
@@ -508,7 +602,11 @@ bgmBtn.addEventListener('click', () => {
   const nextSnapshot = core.toggleBgm();
   if (nextSnapshot.settings.bgmEnabled) {
     if (shouldPlayBgm(nextSnapshot)) {
-      showToast('BGMオン（滝の音）');
+      const label =
+        nextSnapshot.settings.bgmSource === BGM_SOURCES.custom && customBgmRecord
+          ? '手元の音声'
+          : '滝の音';
+      showToast(`BGMオン（${label}）`);
     } else {
       showToast('BGMオン（ポモドーロ開始時に再生）');
     }
@@ -625,6 +723,64 @@ toggleBgm.addEventListener('change', () => {
   render(core.updateSettings({ bgmEnabled: toggleBgm.checked }), { userGesture: true });
 });
 
+[bgmSourceBuiltinBtn, bgmSourceCustomBtn].forEach((btn) => {
+  btn.addEventListener('click', () => {
+    bgmPausedFromLockScreen = false;
+    const source = btn.dataset.bgmSource;
+    render(core.updateSettings({ bgmSource: source }), { userGesture: true });
+  });
+});
+
+bgmChooseFileBtn.addEventListener('click', () => {
+  bgmFileInput.value = '';
+  bgmFileInput.click();
+});
+
+bgmFileInput.addEventListener('change', async () => {
+  const file = bgmFileInput.files?.[0];
+  if (!file) {
+    return;
+  }
+  try {
+    const saved = await saveCustomBgmFile(file);
+    if (customBgmRecord?.objectUrl) {
+      URL.revokeObjectURL(customBgmRecord.objectUrl);
+    }
+    const objectUrl = URL.createObjectURL(saved.blob);
+    customBgmRecord = {
+      name: saved.name,
+      size: saved.size,
+      objectUrl
+    };
+    bgmPausedFromLockScreen = false;
+    const nextSnapshot = core.updateSettings({
+      bgmSource: BGM_SOURCES.custom,
+      bgmEnabled: true
+    });
+    showToast('音声ファイルを読み込みました');
+    render(nextSnapshot, { userGesture: true });
+  } catch {
+    showToast('音声ファイルの読み込みに失敗しました');
+  }
+});
+
+bgmClearFileBtn.addEventListener('click', async () => {
+  await deleteCustomBgm();
+  if (customBgmRecord?.objectUrl) {
+    URL.revokeObjectURL(customBgmRecord.objectUrl);
+  }
+  customBgmRecord = null;
+  const nextSnapshot = core.updateSettings({ bgmSource: BGM_SOURCES.builtin });
+  showToast('カスタム音声を削除しました');
+  render(nextSnapshot);
+});
+
+toggleBgmLimit30m.addEventListener('change', () => {
+  const nextSnapshot = core.updateSettings({ bgmCustomLimit30m: toggleBgmLimit30m.checked });
+  enforceCustomBgmLoopLimit(nextSnapshot);
+  render(nextSnapshot);
+});
+
 [bgmModePomodoroBtn, bgmModeAlwaysBtn].forEach((btn) => {
   btn.addEventListener('click', () => {
     bgmPausedFromLockScreen = false;
@@ -687,8 +843,27 @@ window.addEventListener('keydown', (event) => {
 
 // Lifecycle sync (returning from background / lock screen)
 const syncFromBackground = () => {
-  render(core.sync({ fromBackground: true }));
+  const snapshot = core.sync({ fromBackground: true });
+  enforceCustomBgmLoopLimit(snapshot);
+  render(snapshot);
 };
+
+async function initCustomBgm() {
+  const loaded = await loadCustomBgm();
+  if (!loaded) {
+    return;
+  }
+  if (customBgmRecord?.objectUrl) {
+    URL.revokeObjectURL(customBgmRecord.objectUrl);
+  }
+  const objectUrl = URL.createObjectURL(loaded.blob);
+  customBgmRecord = {
+    name: loaded.name,
+    size: loaded.size,
+    objectUrl
+  };
+  render(core.getSnapshot());
+}
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -710,3 +885,4 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 
 // Initial render
 render(core.sync({ fromBackground: true }));
+initCustomBgm();

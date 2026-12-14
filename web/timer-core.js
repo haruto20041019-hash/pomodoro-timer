@@ -24,6 +24,13 @@ export const BGM_LINK_MODES = Object.freeze({
   always: 'always'
 });
 
+export const BGM_SOURCES = Object.freeze({
+  builtin: 'builtin',
+  custom: 'custom'
+});
+
+export const CUSTOM_BGM_LOOP_LIMIT_SECONDS = 1800;
+
 export const DEFAULT_SETTINGS = Object.freeze({
   pomodoroMinutes: 25,
   breakMinutes: 5,
@@ -33,7 +40,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   keepScreenAwake: false,
   bgmEnabled: false,
   bgmLinkMode: BGM_LINK_MODES.pomodoroOnly,
-  bgmVolume: 0.7
+  bgmVolume: 0.7,
+  bgmSource: BGM_SOURCES.builtin,
+  bgmCustomLimit30m: true
 });
 
 const SETTINGS_KEY = 'pomodoro.web.settings';
@@ -67,6 +76,21 @@ export function shouldPlayBgm(snapshot) {
     return true;
   }
   return snapshot.mode === 'pomodoro' && snapshot.state === 'running';
+}
+
+export function shouldWrapCustomBgmLoop({
+  bgmSource,
+  bgmCustomLimit30m,
+  currentTimeSeconds,
+  durationSeconds
+}) {
+  if (bgmSource !== BGM_SOURCES.custom || bgmCustomLimit30m !== true) {
+    return false;
+  }
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= CUSTOM_BGM_LOOP_LIMIT_SECONDS) {
+    return false;
+  }
+  return Number.isFinite(currentTimeSeconds) && currentTimeSeconds >= CUSTOM_BGM_LOOP_LIMIT_SECONDS;
 }
 
 export function formatTime(ms) {
@@ -125,7 +149,15 @@ function normalizeSettings(raw) {
       source.bgmLinkMode === BGM_LINK_MODES.always
         ? BGM_LINK_MODES.always
         : BGM_LINK_MODES.pomodoroOnly,
-    bgmVolume: clampVolume(source.bgmVolume ?? DEFAULT_SETTINGS.bgmVolume)
+    bgmVolume: clampVolume(source.bgmVolume ?? DEFAULT_SETTINGS.bgmVolume),
+    bgmSource:
+      source.bgmSource === BGM_SOURCES.custom
+        ? BGM_SOURCES.custom
+        : BGM_SOURCES.builtin,
+    bgmCustomLimit30m:
+      typeof source.bgmCustomLimit30m === 'boolean'
+        ? source.bgmCustomLimit30m
+        : DEFAULT_SETTINGS.bgmCustomLimit30m
   };
 }
 
